@@ -1,4 +1,5 @@
 import java.io.File
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -6,8 +7,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Reads fixed LiveKit configuration from ../nova_ui/livekit.env or ../.env at build time
-// so credentials stay out of Kotlin source code.
+// Reads local configuration from ../nova_ui/livekit.env or ../.env for DEBUG builds only.
+// Public RELEASE builds deliberately strip LiveKit API key/secret so credentials never ship in an APK.
 fun loadDotEnvMap(): Map<String, String> {
     val result = mutableMapOf<String, String>()
     val candidates = listOf(
@@ -44,7 +45,14 @@ val lkKey = escapeBuildConfig(dotEnv["LIVEKIT_API_KEY"] ?: "")
 val lkSecret = escapeBuildConfig(dotEnv["LIVEKIT_API_SECRET"] ?: "")
 val defaultName = escapeBuildConfig(dotEnv["NOVA_NAME"] ?: "Nova AI")
 val defaultCity = escapeBuildConfig(dotEnv["NOVA_HOME_CITY"] ?: "Pune")
-val defaultOwner = escapeBuildConfig(dotEnv["NOVA_OWNER"] ?: "Boss")
+val defaultOwner = escapeBuildConfig(dotEnv["NOVA_OWNER"] ?: "Sachin K")
+
+val keyPropsFile = rootProject.file("key.properties")
+val keyProps = Properties().apply {
+    if (keyPropsFile.exists()) {
+        keyPropsFile.inputStream().use { load(it) }
+    }
+}
 
 android {
     namespace = "com.nova.assistant"
@@ -54,12 +62,9 @@ android {
         applicationId = "com.nova.assistant"
         minSdk = 30
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.1.0"
 
-        buildConfigField("String", "LIVEKIT_URL", "\"$lkUrl\"")
-        buildConfigField("String", "LIVEKIT_API_KEY", "\"$lkKey\"")
-        buildConfigField("String", "LIVEKIT_API_SECRET", "\"$lkSecret\"")
         buildConfigField("String", "DEFAULT_ASSISTANT_NAME", "\"$defaultName\"")
         buildConfigField("String", "DEFAULT_OWNER_NAME", "\"$defaultOwner\"")
         buildConfigField("String", "DEFAULT_HOME_CITY", "\"$defaultCity\"")
@@ -67,13 +72,38 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (keyProps.isNotEmpty()) {
+            create("release") {
+                storeFile = rootProject.file(keyProps.getProperty("storeFile"))
+                storePassword = keyProps.getProperty("storePassword")
+                keyAlias = keyProps.getProperty("keyAlias")
+                keyPassword = keyProps.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            buildConfigField("String", "LIVEKIT_URL", "\"$lkUrl\"")
+            buildConfigField("String", "LIVEKIT_API_KEY", "\"$lkKey\"")
+            buildConfigField("String", "LIVEKIT_API_SECRET", "\"$lkSecret\"")
+        }
         release {
-            isMinifyEnabled = false
+            // Never embed private LiveKit API credentials in distributable release APKs.
+            buildConfigField("String", "LIVEKIT_URL", "\"\"")
+            buildConfigField("String", "LIVEKIT_API_KEY", "\"\"")
+            buildConfigField("String", "LIVEKIT_API_SECRET", "\"\"")
+
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            if (signingConfigs.findByName("release") != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

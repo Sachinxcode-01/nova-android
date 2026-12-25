@@ -817,7 +817,7 @@ private fun SettingsTab(
                         }
                         ShadcnToggleRow(
                             title = "\"Hey Nova\" Wake Word",
-                            description = "Hands-free wake listener when Voice is idle.",
+                            description = "Optional foreground wake listener (may chime on HyperOS/MIUI).",
                             checked = settings.wakeWordEnabled,
                             onCheckedChange = { v -> configStore.update { it.copy(wakeWordEnabled = v) } },
                         )
@@ -960,7 +960,7 @@ private fun SettingsTab(
                     ShadcnStatTile("Memory", "${storeSnap.facts.size}", "${storeSnap.reminders.count { !it.done }} Reminders", modifier = Modifier.weight(1f))
                 }
                 ShadcnButton(
-                    text = "Open Conversation History",
+                    text = "History, Notes & Reminders",
                     icon = Icons.Outlined.History,
                     variant = ShadcnButtonVariant.Outline,
                     onClick = onOpenHistory,

@@ -62,7 +62,7 @@ data class NovaAppSettings(
     val groqModel: String = "llama-3.3-70b-versatile",
     val nightModeAuto: Boolean = true,
     val speakingPace: String = "slow", // slow | natural | brisk
-    val wakeWordEnabled: Boolean = true,
+    val wakeWordEnabled: Boolean = false,
     val autoConnectLiveKit: Boolean = false,
     val acceptedTerms: Boolean = false,
     val customRoomName: String = "nova-mobile-room",
@@ -123,7 +123,7 @@ class NovaConfigStore(context: Context) {
             ?: "llama-3.3-70b-versatile",
         nightModeAuto = prefs.getBoolean("nightModeAuto", true),
         speakingPace = prefs.getString("speakingPace", "slow") ?: "slow",
-        wakeWordEnabled = prefs.getBoolean("wakeWordEnabled", true),
+        wakeWordEnabled = prefs.getBoolean("wakeWordEnabled", false),
         autoConnectLiveKit = prefs.getBoolean("autoConnectLiveKit", false),
         acceptedTerms = prefs.getBoolean("acceptedTerms", false),
         customRoomName = prefs.getString("customRoomName", "nova-mobile-room") ?: "nova-mobile-room",

@@ -274,6 +274,16 @@ object NovaHistoryStore {
         hit
     }
 
+    fun toggleReminder(id: String) = synchronized(lock) {
+        mutate { s ->
+            s.copy(reminders = s.reminders.map { r -> if (r.id == id) r.copy(done = !r.done) else r })
+        }
+    }
+
+    fun deleteReminder(id: String) = synchronized(lock) {
+        mutate { s -> s.copy(reminders = s.reminders.filterNot { it.id == id }) }
+    }
+
     // --- Notes ---
 
     fun addNote(title: String, body: String): NoteItem = synchronized(lock) {
