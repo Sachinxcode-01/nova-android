@@ -52,6 +52,8 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -84,6 +86,8 @@ import com.nova.assistant.data.OrbEdition
 import com.nova.assistant.permissions.NovaPermissionsSnapshot
 import com.nova.assistant.permissions.PermissionChecker
 import com.nova.assistant.ui.components.NovaOrb
+import com.nova.assistant.ui.legal.InfoDocumentScreen
+import com.nova.assistant.ui.legal.InfoPageType
 import com.nova.assistant.ui.shadcn.ShadcnBadge
 import com.nova.assistant.ui.shadcn.ShadcnButton
 import com.nova.assistant.ui.shadcn.ShadcnButtonVariant
@@ -104,6 +108,15 @@ fun OnboardingScreen(
 ) {
     val pagerState = rememberPagerState(pageCount = { 5 })
     val scope = rememberCoroutineScope()
+    var activeDoc by remember { mutableStateOf<InfoPageType?>(null) }
+
+    if (activeDoc != null) {
+        InfoDocumentScreen(
+            page = activeDoc!!,
+            onBack = { activeDoc = null },
+        )
+        return
+    }
 
     Box(
         modifier = Modifier
@@ -191,6 +204,7 @@ fun OnboardingScreen(
                         configStore = configStore,
                         settings = settings,
                         permissions = permissions,
+                        onOpenDoc = { activeDoc = it },
                     )
                 }
             }
@@ -245,12 +259,16 @@ fun OnboardingScreen(
                         )
                     }
                     val isLast = pagerState.currentPage == 4
-                    val nextEnabled = pagerState.currentPage != 3 || permissions.allCoreGranted
+                    val nextEnabled = when (pagerState.currentPage) {
+                        3 -> permissions.allCoreGranted
+                        4 -> settings.acceptedTerms
+                        else -> true
+                    }
                     ShadcnButton(
                         text = when (pagerState.currentPage) {
                             0 -> "Get Started"
                             3 -> if (permissions.allCoreGranted) "Continue" else "Grant Mic & Overlay"
-                            4 -> "Launch ${settings.assistantName}"
+                            4 -> if (settings.acceptedTerms) "Launch ${settings.assistantName}" else "Accept Terms to Launch"
                             else -> "Next"
                         },
                         icon = if (nextEnabled) Icons.AutoMirrored.Outlined.ArrowForward else null,
@@ -664,6 +682,7 @@ private fun FinishPage(
     configStore: NovaConfigStore,
     settings: NovaAppSettings,
     permissions: NovaPermissionsSnapshot,
+    onOpenDoc: (InfoPageType) -> Unit,
 ) {
     var apiKey by remember(settings.googleApiKey) { mutableStateOf(settings.googleApiKey) }
     val grantedCount = listOf(
@@ -701,10 +720,56 @@ private fun FinishPage(
                     configStore.update { s -> s.copy(googleApiKey = it) }
                 },
                 label = "Google API Key (Optional now)",
-                placeholder = "AIza...",
+                placeholder = "Paste key from Google AI Studio",
                 helperText = "Encrypted on-device using Android KeyStore. You can also add OpenRouter & Groq keys in Settings.",
                 isPassword = true,
             )
+        }
+
+        ShadcnCard(contentPadding = PaddingValues(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        configStore.update { it.copy(acceptedTerms = !it.acceptedTerms) }
+                    },
+            ) {
+                Checkbox(
+                    checked = settings.acceptedTerms,
+                    onCheckedChange = { checked ->
+                        configStore.update { it.copy(acceptedTerms = checked) }
+                    },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = ShadcnTokens.Foreground,
+                        checkmarkColor = ShadcnTokens.Background,
+                        uncheckedColor = ShadcnTokens.BorderStrong,
+                    ),
+                )
+                Text(
+                    text = "I have read and accept the Privacy Policy and Terms & Conditions.",
+                    fontSize = 12.5.sp,
+                    color = ShadcnTokens.Foreground,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ShadcnButton(
+                    text = "Privacy Policy",
+                    variant = ShadcnButtonVariant.Outline,
+                    heightDp = 34,
+                    onClick = { onOpenDoc(InfoPageType.PRIVACY) },
+                    modifier = Modifier.weight(1f),
+                )
+                ShadcnButton(
+                    text = "Terms",
+                    variant = ShadcnButtonVariant.Outline,
+                    heightDp = 34,
+                    onClick = { onOpenDoc(InfoPageType.TERMS) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }

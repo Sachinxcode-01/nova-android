@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +57,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -92,6 +94,8 @@ import com.nova.assistant.livekit.NovaLiveKitManager
 import com.nova.assistant.permissions.PermissionChecker
 import com.nova.assistant.service.NovaForegroundService
 import com.nova.assistant.ui.components.NovaOrb
+import com.nova.assistant.ui.legal.InfoDocumentScreen
+import com.nova.assistant.ui.legal.InfoPageType
 import com.nova.assistant.ui.openui.OpenUiCardView
 import com.nova.assistant.ui.openui.OpenUiParser
 import com.nova.assistant.ui.shadcn.ShadcnBadge
@@ -138,7 +142,16 @@ fun MainScreen(
     val settings by configStore.settings.collectAsState()
     val accent = Color(kNovaThemes.firstOrNull { it.id == settings.themeId }?.hex ?: 0xFF38BDF8)
     var selectedTab by remember { mutableIntStateOf(0) }
+    var activeInfoPage by remember { mutableStateOf<InfoPageType?>(null) }
     val chatEntries = remember { mutableStateListOf<ChatEntry>() }
+
+    if (activeInfoPage != null) {
+        InfoDocumentScreen(
+            page = activeInfoPage!!,
+            onBack = { activeInfoPage = null },
+        )
+        return
+    }
 
     Column(
         modifier = Modifier
@@ -182,6 +195,7 @@ fun MainScreen(
                     accent = accent,
                     liveKitManager = liveKitManager,
                     onOpenPermissions = onOpenPermissions,
+                    onOpenInfoPage = { activeInfoPage = it },
                 )
             }
         }
@@ -621,11 +635,13 @@ private fun SettingsTab(
     accent: Color,
     liveKitManager: NovaLiveKitManager,
     onOpenPermissions: () -> Unit,
+    onOpenInfoPage: (InfoPageType) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ui by NovaStateHolder.state.collectAsState()
     val perms = remember { PermissionChecker.snapshot(context) }
+    var showResetConfirm by remember { mutableStateOf(false) }
 
     var section by remember { mutableIntStateOf(0) }
     var googleKey by remember(settings.googleApiKey) { mutableStateOf(settings.googleApiKey) }
@@ -869,6 +885,67 @@ private fun SettingsTab(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                }
+                ShadcnCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ShadcnSectionHeader(
+                            title = "Help, Legal & About",
+                            description = "Privacy policy, terms, voice guide & open-source credits.",
+                            showDivider = true,
+                        )
+                        InfoPageType.entries.forEach { page ->
+                            ShadcnButton(
+                                text = page.title,
+                                variant = ShadcnButtonVariant.Outline,
+                                onClick = { onOpenInfoPage(page) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+                ShadcnCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ShadcnSectionHeader(
+                            title = "Data & Privacy Reset",
+                            description = "Erase all encrypted API keys, backend URL, PIN & local settings.",
+                            showDivider = true,
+                        )
+                        ShadcnButton(
+                            text = "Clear All Local Data",
+                            variant = ShadcnButtonVariant.Destructive,
+                            onClick = { showResetConfirm = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                if (showResetConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { showResetConfirm = false },
+                        containerColor = ShadcnTokens.Card,
+                        title = { Text("Clear all local data?", color = ShadcnTokens.Foreground) },
+                        text = {
+                            Text(
+                                "This removes all saved API keys, backend PIN, and custom preferences from this device.",
+                                color = ShadcnTokens.MutedForeground,
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    configStore.clearAllData()
+                                    showResetConfirm = false
+                                    savedMsg = true
+                                },
+                            ) {
+                                Text("Clear", color = ShadcnTokens.Destructive)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showResetConfirm = false }) {
+                                Text("Cancel", color = ShadcnTokens.Foreground)
+                            }
+                        },
+                    )
                 }
             }
         }

@@ -62,6 +62,7 @@ data class NovaAppSettings(
     val groqModel: String = "llama-3.3-70b-versatile",
     val nightModeAuto: Boolean = true,
     val autoConnectLiveKit: Boolean = false,
+    val acceptedTerms: Boolean = false,
     val customRoomName: String = "nova-mobile-room",
     val backendUrl: String = "",
     val backendPin: String = "",
@@ -92,6 +93,11 @@ class NovaConfigStore(context: Context) {
         _settings.value = next
     }
 
+    fun clearAllData() {
+        prefs.edit().clear().apply()
+        _settings.value = NovaAppSettings()
+    }
+
     private fun load(): NovaAppSettings = NovaAppSettings(
         assistantName = prefs.getString("assistantName", BuildConfig.DEFAULT_ASSISTANT_NAME)
             ?: BuildConfig.DEFAULT_ASSISTANT_NAME,
@@ -114,6 +120,7 @@ class NovaConfigStore(context: Context) {
             ?: "llama-3.3-70b-versatile",
         nightModeAuto = prefs.getBoolean("nightModeAuto", true),
         autoConnectLiveKit = prefs.getBoolean("autoConnectLiveKit", false),
+        acceptedTerms = prefs.getBoolean("acceptedTerms", false),
         customRoomName = prefs.getString("customRoomName", "nova-mobile-room") ?: "nova-mobile-room",
         backendUrl = prefs.getString("backendUrl", "") ?: "",
         backendPin = decrypt(prefs.getString("enc_backend_pin", "")),
@@ -138,6 +145,7 @@ class NovaConfigStore(context: Context) {
             .putString("groqModel", s.groqModel)
             .putBoolean("nightModeAuto", s.nightModeAuto)
             .putBoolean("autoConnectLiveKit", s.autoConnectLiveKit)
+            .putBoolean("acceptedTerms", s.acceptedTerms)
             .putString("customRoomName", s.customRoomName.trim().ifEmpty { "nova-mobile-room" })
             .putString("backendUrl", s.backendUrl.trim())
             .putString("enc_backend_pin", encrypt(s.backendPin.trim()))
