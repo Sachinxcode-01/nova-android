@@ -43,6 +43,13 @@ data class ReminderItem(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+data class NoteItem(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val body: String,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
 data class RoastProfile(
     val name: String,
     val aliases: List<String> = emptyList(),
@@ -66,6 +73,7 @@ data class NovaStoreSnapshot(
     val threads: List<ConversationThread> = emptyList(),
     val facts: List<MemoryFact> = emptyList(),
     val reminders: List<ReminderItem> = emptyList(),
+    val notes: List<NoteItem> = emptyList(),
     val roastProfiles: Map<String, RoastProfile> = emptyMap(),
     val presence: PresenceSnapshot = PresenceSnapshot(),
     val nightOverride: String = "auto", // auto | force_on | force_off
@@ -266,6 +274,40 @@ object NovaHistoryStore {
         hit
     }
 
+    // --- Notes ---
+
+    fun addNote(title: String, body: String): NoteItem = synchronized(lock) {
+        val cleanBody = redactSecrets(body.trim()).take(2000)
+        val cleanTitle = redactSecrets(title.trim()).ifBlank { cleanBody.take(40) }.take(80)
+        val note = NoteItem(title = cleanTitle, body = cleanBody)
+        mutate { s ->
+            s.copy(notes = (listOf(note) + s.notes).take(60))
+        }
+        note
+    }
+
+    fun listNotes(query: String = "", limit: Int = 20): List<NoteItem> {
+        val q = query.trim().lowercase()
+        return _snapshot.value.notes.filter {
+            q.isEmpty() || it.title.lowercase().contains(q) || it.body.lowercase().contains(q)
+        }.take(limit)
+    }
+
+    fun deleteNote(queryOrId: String): Boolean = synchronized(lock) {
+        val q = queryOrId.trim().lowercase()
+        if (q.isEmpty()) return false
+        var hit = false
+        mutate { s ->
+            val kept = s.notes.filterNot { n ->
+                val match = n.id == queryOrId || n.title.lowercase().contains(q) || n.body.lowercase().contains(q)
+                if (match) hit = true
+                match
+            }
+            s.copy(notes = kept)
+        }
+        hit
+    }
+
     // --- Roast Friend Profiles (anti-repetition + opt-out) ---
 
     fun getRoastProfile(name: String): RoastProfile? {
@@ -396,6 +438,18 @@ object NovaHistoryStore {
             }
             root.put("reminders", remArr)
 
+            val notesArr = JSONArray()
+            s.notes.forEach { n ->
+                notesArr.put(
+                    JSONObject()
+                        .put("id", n.id)
+                        .put("title", n.title)
+                        .put("body", n.body)
+                        .put("updatedAt", n.updatedAt),
+                )
+            }
+            root.put("notes", notesArr)
+
             val roastsObj = JSONObject()
             s.roastProfiles.forEach { (k, p) ->
                 roastsObj.put(
@@ -498,6 +552,21 @@ object NovaHistoryStore {
                 }
             }
 
+            val notes = mutableListOf<NoteItem>()
+            root.optJSONArray("notes")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    notes.add(
+                        NoteItem(
+                            id = o.optString("id"),
+                            title = o.optString("title"),
+                            body = o.optString("body"),
+                            updatedAt = o.optLong("updatedAt", 0L),
+                        ),
+                    )
+                }
+            }
+
             val roasts = mutableMapOf<String, RoastProfile>()
             root.optJSONObject("roastProfiles")?.let { obj ->
                 val keys = obj.keys()
@@ -538,6 +607,7 @@ object NovaHistoryStore {
                 threads = threads,
                 facts = facts,
                 reminders = reminders,
+                notes = notes,
                 roastProfiles = roasts,
                 presence = presence,
                 nightOverride = root.optString("nightOverride", "auto"),

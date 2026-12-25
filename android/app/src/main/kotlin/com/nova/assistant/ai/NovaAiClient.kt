@@ -51,6 +51,7 @@ Do not force a card on casual human chat.
         imageBase64: String? = null,
         imageMime: String = "image/jpeg",
         history: List<Pair<String, String>> = emptyList(),
+        forcedProvider: String? = null,
     ): Result<AiReplyResult> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val hasImage = !imageBase64.isNullOrBlank()
@@ -98,13 +99,10 @@ Do not force a card on casual human chat.
             }
         }
 
-        val ordered = buildProviderOrder(settings, requireVision = hasImage)
+        val ordered = buildProviderOrder(settings, requireVision = hasImage, forcedProvider = forcedProvider)
         if (ordered.isEmpty()) {
             return@withContext Result.failure(
-                IllegalStateException(
-                    if (hasImage) "Add a Google Gemini or OpenRouter API key in Settings → Keys."
-                    else "Add a Google, OpenRouter, or Groq API key (or Backend URL) in Settings.",
-                ),
+                IllegalStateException("Add a Google, OpenRouter, or Groq API key (or Backend URL) in Settings → Keys."),
             )
         }
 
@@ -116,7 +114,7 @@ Do not force a card on casual human chat.
                     "openrouter" -> callOpenAiCompat(
                         endpoint = "https://openrouter.ai/api/v1/chat/completions",
                         apiKey = settings.openRouterApiKey,
-                        model = settings.openRouterModel,
+                        model = if (hasImage) "google/gemini-2.5-flash" else settings.openRouterModel,
                         prompt = prompt,
                         s = settings,
                         imageBase64 = imageBase64,
@@ -127,9 +125,11 @@ Do not force a card on casual human chat.
                     "groq" -> callOpenAiCompat(
                         endpoint = "https://api.groq.com/openai/v1/chat/completions",
                         apiKey = settings.groqApiKey,
-                        model = settings.groqModel,
+                        model = if (hasImage) "meta-llama/llama-4-scout-17b-16e-instruct" else settings.groqModel,
                         prompt = prompt,
                         s = settings,
+                        imageBase64 = imageBase64,
+                        imageMime = imageMime,
                         history = history,
                         sysText = sysText,
                     ) to "groq"
@@ -149,15 +149,22 @@ Do not force a card on casual human chat.
         Result.failure(IllegalStateException(errors.joinToString(" | ")))
     }
 
-    private fun buildProviderOrder(s: NovaAppSettings, requireVision: Boolean = false): List<String> {
+    private fun buildProviderOrder(
+        s: NovaAppSettings,
+        requireVision: Boolean = false,
+        forcedProvider: String? = null,
+    ): List<String> {
         val available = buildMap {
             if (s.googleApiKey.isNotBlank()) put("gemini", true)
             if (s.openRouterApiKey.isNotBlank()) put("openrouter", true)
-            if (!requireVision && s.groqApiKey.isNotBlank()) put("groq", true)
+            if (s.groqApiKey.isNotBlank()) put("groq", true)
         }.keys.toMutableList()
-        if (s.preferredProvider in available) {
-            available.remove(s.preferredProvider)
-            available.add(0, s.preferredProvider)
+        val first = forcedProvider?.trim()?.lowercase()?.takeIf { it in available }
+            ?: s.preferredProvider.takeIf { it in available }
+            ?: (if (requireVision && "gemini" in available) "gemini" else null)
+        if (first != null) {
+            available.remove(first)
+            available.add(0, first)
         }
         return available
     }

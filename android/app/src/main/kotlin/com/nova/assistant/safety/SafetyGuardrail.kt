@@ -22,7 +22,7 @@ data class GuardrailPrompt(
  */
 object SafetyGuardrail {
     private val sensitiveActionRegex = Regex(
-        "(?i).*(pay|send money|transfer|delete|uninstall|factory reset).*",
+        "(?i).*(pay|send money|transfer|delete|uninstall|factory reset|buy now|place order|confirm order|proceed to buy|proceed to pay|checkout|complete order).*",
     )
 
     private val bankingPackages = setOf(

@@ -60,18 +60,30 @@ class MainActivity : ComponentActivity() {
             onSessionStateChanged = { active ->
                 if (active) {
                     wakeWordListener.pauseForVoiceSession()
-                } else if (configStore.settings.value.wakeWordEnabled) {
-                    wakeWordListener.resumeAfterVoiceSession(delayMs = 900L)
+                } else if (
+                    configStore.settings.value.wakeWordEnabled &&
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                ) {
+                    wakeWordListener.resumeAfterVoiceSession(delayMs = 3_200L)
                 }
             },
         )
 
-        wakeWordListener = WakeWordListener(applicationContext) {
-            val s = configStore.settings.value
-            if (s.googleApiKey.isNotBlank() && !geminiLiveEngine.isRunning()) {
-                geminiLiveEngine.start(settings = s, liveModel = s.liveModel)
-            }
-        }
+        wakeWordListener = WakeWordListener(
+            context = applicationContext,
+            canStartNow = {
+                !geminiLiveEngine.isRunning() &&
+                    configStore.settings.value.wakeWordEnabled &&
+                    configStore.settings.value.googleApiKey.isNotBlank() &&
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            },
+            onWakeDetected = {
+                val s = configStore.settings.value
+                if (s.googleApiKey.isNotBlank() && !geminiLiveEngine.isRunning()) {
+                    geminiLiveEngine.start(settings = s, liveModel = s.liveModel)
+                }
+            },
+        )
 
         setContent {
             val settings by configStore.settings.collectAsState()
@@ -95,11 +107,18 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Re-check permissions automatically on return from Android Settings.
+                // Pause wake listener in background so Android never throws continuous mic-error loops.
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_RESUME) {
-                            permissions = PermissionChecker.snapshot(this@MainActivity)
+                        when (event) {
+                            Lifecycle.Event.ON_RESUME -> {
+                                permissions = PermissionChecker.snapshot(this@MainActivity)
+                                wakeWordListener.setForeground(true)
+                            }
+                            Lifecycle.Event.ON_PAUSE -> {
+                                wakeWordListener.setForeground(false)
+                            }
+                            else -> Unit
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)

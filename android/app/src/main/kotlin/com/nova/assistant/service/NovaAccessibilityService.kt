@@ -198,4 +198,37 @@ class NovaAccessibilityService : AccessibilityService() {
         actionExecutor.resetAbort()
         return actionExecutor.globalAction(action)
     }
+
+    /** Finds the first visible node matching any keyword (text or contentDescription) and taps it. */
+    fun clickMatchingAny(keywords: List<String>): Pair<Boolean, String> {
+        if (!::actionExecutor.isInitialized) return false to "Executor not ready"
+        actionExecutor.resetAbort()
+        val snapshot = extractUiTree()
+        for (kw in keywords) {
+            val needle = kw.trim().lowercase()
+            if (needle.isEmpty()) continue
+            for (i in 0 until snapshot.json.length()) {
+                val obj = snapshot.json.optJSONObject(i) ?: continue
+                val t = obj.optString("text")
+                val d = obj.optString("desc")
+                if (t.lowercase().contains(needle) || d.lowercase().contains(needle)) {
+                    val ok = actionExecutor.tapNode(obj.optInt("id"))
+                    if (ok) return true to (t.ifBlank { d })
+                }
+            }
+        }
+        return false to "No matching control found"
+    }
+
+    /** Expands Quick Settings and taps the first matching tile (Hotspot, Wi-Fi, Data, Screen Record, etc.). */
+    suspend fun clickQuickSettingsTile(keywords: List<String>): Pair<Boolean, String> {
+        if (!runGlobalAction("QUICK_SETTINGS")) return false to "Could not expand Quick Settings"
+        kotlinx.coroutines.delay(550L)
+        val firstTry = clickMatchingAny(keywords)
+        if (firstTry.first) return firstTry
+        // Many phones place Screen Record / Hotspot / Battery Saver on page 2 of Quick Settings.
+        swipe("left")
+        kotlinx.coroutines.delay(450L)
+        return clickMatchingAny(keywords)
+    }
 }

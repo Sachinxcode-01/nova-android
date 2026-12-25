@@ -8,8 +8,8 @@ import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.provider.AlarmClock
 import android.provider.CalendarContract
-import android.provider.Settings
 import com.nova.assistant.actions.AndroidActionsController
+import com.nova.assistant.actions.ExtendedDeviceController
 import com.nova.assistant.ai.NovaAiClient
 import com.nova.assistant.camera.CameraControlHelper
 import com.nova.assistant.data.NovaConfigStore
@@ -32,6 +32,7 @@ import org.json.JSONObject
 class NovaToolExecutor(private val context: Context) {
     private val appLauncher = AppLauncher(context.applicationContext)
     private val actions = AndroidActionsController(context.applicationContext)
+    private val ext = ExtendedDeviceController(context.applicationContext)
     private val aiClient = NovaAiClient()
     private val configStore = NovaConfigStore(context.applicationContext)
 
@@ -117,7 +118,134 @@ class NovaToolExecutor(private val context: Context) {
                     replyText = args.optString("reply_text").ifBlank { args.optString("text") },
                 )
                 "capture_screenshot", "capture_screen" -> captureScreenshot()
-                "analyze_screen" -> analyzeScreen(args.optString("prompt"))
+                "analyze_screen" -> analyzeScreen(
+                    prompt = args.optString("prompt"),
+                    provider = args.optString("provider").ifBlank { null },
+                )
+                "spotify_control" -> {
+                    val (ok, msg) = ext.spotifyControl(args.optString("action", "playpause"), args.optString("query"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "snapchat_open" -> {
+                    val (ok, msg) = ext.snapchatOpen(args.optString("target", "camera"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "youtube_open" -> {
+                    val (ok, msg) = ext.youtubeOpen(args.optString("target", "home"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "open_gallery" -> {
+                    val (ok, msg) = ext.openGallery()
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "linkedin_open" -> {
+                    val (ok, msg) = ext.linkedinOpen(args.optString("target", "home"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "telegram_open" -> {
+                    val (ok, msg) = ext.telegramOpen(args.optString("target"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "telegram_send_message" -> {
+                    val allowed = SafetyGuardrail.requireApprovalIfSensitive(
+                        action = "Telegram message",
+                        packageName = "org.telegram.messenger",
+                        targetText = "send to ${args.optString("target")}: ${args.optString("message")}",
+                    )
+                    if (!allowed) JSONObject().put("ok", false).put("blocked", true).put("error", "User denied Telegram message")
+                    else {
+                        val (ok, msg) = ext.telegramSendMessage(args.optString("message"), args.optString("target"))
+                        JSONObject().put("ok", ok).put("message", msg)
+                    }
+                }
+                "notes_add" -> {
+                    val note = NovaHistoryStore.addNote(args.optString("title"), args.optString("body").ifBlank { args.optString("text") })
+                    JSONObject().put("ok", true).put("id", note.id).put("title", note.title)
+                }
+                "notes_list" -> {
+                    val arr = JSONArray()
+                    NovaHistoryStore.listNotes(args.optString("query"), args.optInt("limit", 15)).forEach { n ->
+                        arr.put(JSONObject().put("id", n.id).put("title", n.title).put("body", n.body))
+                    }
+                    JSONObject().put("ok", true).put("notes", arr)
+                }
+                "notes_delete" -> {
+                    val ok = NovaHistoryStore.deleteNote(args.optString("query"))
+                    JSONObject().put("ok", ok).put("message", if (ok) "Note deleted." else "No matching note found.")
+                }
+                "open_notes_app" -> {
+                    val (ok, msg) = ext.openNotesApp()
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "screen_recorder_control" -> {
+                    val (ok, msg) = ext.screenRecorderControl(args.optString("action", "start"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "open_audio_recorder" -> {
+                    val (ok, msg) = ext.openAudioRecorder()
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "system_toggle" -> {
+                    val turnOn = if (args.has("on")) args.optBoolean("on") else null
+                    val (ok, msg) = ext.systemToggle(args.optString("target"), turnOn)
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "quick_share" -> {
+                    val (ok, msg) = ext.quickShare(args.optString("text"), args.optBoolean("latest_photo", false))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "open_file_manager" -> {
+                    val (ok, msg) = ext.openFileManager(args.optString("section", "open"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "list_files" -> {
+                    val files = ext.listRecentMediaFiles(
+                        limit = args.optInt("limit", 10),
+                        kind = args.optString("kind", "all"),
+                        query = args.optString("query"),
+                    )
+                    JSONObject().put("ok", true).put("count", files.length()).put("files", files)
+                }
+                "take_photo" -> {
+                    val (ok, msg) = ext.takePhoto(
+                        front = args.optBoolean("front", false),
+                        autoShutter = args.optBoolean("auto_shutter", true),
+                    )
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "record_video" -> {
+                    val (ok, msg) = ext.recordVideo(args.optBoolean("front", false))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "shop_search" -> {
+                    val (ok, msg) = ext.shopSearch(args.optString("store", "amazon"), args.optString("query"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "shop_add_to_cart" -> {
+                    val (ok, msg) = ext.shopAddToCartAssist(args.optString("store", "amazon"), args.optString("query"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "shop_open_cart" -> {
+                    val (ok, msg) = ext.shopOpenCart(args.optString("store", "amazon"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "shop_open_orders" -> {
+                    val (ok, msg) = ext.shopOpenOrders(args.optString("store", "amazon"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "shop_proceed_to_order" -> {
+                    val store = args.optString("store", "amazon")
+                    val allowed = SafetyGuardrail.requireApprovalIfSensitive(
+                        action = "Proceed to checkout / order",
+                        packageName = store,
+                        targetText = "proceed to buy / place order on $store",
+                    )
+                    if (!allowed) JSONObject().put("ok", false).put("blocked", true).put("error", "User denied checkout/order")
+                    else {
+                        val (ok, msg) = ext.shopProceedToOrderClick(store)
+                        JSONObject().put("ok", ok).put("message", msg)
+                    }
+                }
                 "toggle_flashlight" -> toggleFlashlight(
                     on = if (args.has("on")) args.optBoolean("on") else null,
                 )
@@ -344,14 +472,14 @@ class NovaToolExecutor(private val context: Context) {
             .apply { if (!ok) put("error", "Could not send RemoteInput reply (check Notification Listener & reply action)") }
     }
 
-    private suspend fun analyzeScreen(prompt: String): JSONObject {
+    private suspend fun analyzeScreen(prompt: String, provider: String? = null): JSONObject {
         val svc = NovaAccessibilityService.instance
             ?: return JSONObject().put("ok", false).put("error", "Accessibility Service not enabled")
         val shot = svc.captureScreenshotBase64().getOrElse { err ->
             return JSONObject().put("ok", false).put("error", err.message ?: "Screenshot failed")
         }
-        val ask = prompt.ifBlank { "Describe what is visible on screen concisely, noting any errors or buttons." }
-        return aiClient.send(ask, configStore.settings.value, imageBase64 = shot).fold(
+        val ask = prompt.ifBlank { "Describe what is visible on screen concisely, noting any errors, prices, or buttons." }
+        return aiClient.send(ask, configStore.settings.value, imageBase64 = shot, forcedProvider = provider).fold(
             onSuccess = { reply ->
                 JSONObject()
                     .put("ok", true)
@@ -508,23 +636,8 @@ class NovaToolExecutor(private val context: Context) {
     }
 
     private fun openSettingsPanel(panel: String): JSONObject {
-        val action = when (panel.trim().lowercase()) {
-            "wifi", "wi-fi" -> Settings.ACTION_WIFI_SETTINGS
-            "bluetooth", "bt" -> Settings.ACTION_BLUETOOTH_SETTINGS
-            "display", "brightness" -> Settings.ACTION_DISPLAY_SETTINGS
-            "sound", "volume" -> Settings.ACTION_SOUND_SETTINGS
-            "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
-            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
-            "notification", "notifications" -> Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
-            "apps" -> Settings.ACTION_APPLICATION_SETTINGS
-            else -> Settings.ACTION_SETTINGS
-        }
-        return try {
-            context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            JSONObject().put("ok", true).put("panel", panel.ifBlank { "settings" })
-        } catch (e: Exception) {
-            JSONObject().put("ok", false).put("error", e.message ?: "Could not open settings")
-        }
+        val (ok, msg) = ext.openSettingsPanel(panel)
+        return JSONObject().put("ok", ok).put("message", msg)
     }
 
     private fun createCalendarEvent(title: String, description: String, location: String): JSONObject {
