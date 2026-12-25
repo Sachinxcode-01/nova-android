@@ -1,0 +1,124 @@
+package com.nova.assistant
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.nova.assistant.ai.NovaAiClient
+import com.nova.assistant.data.NovaConfigStore
+import com.nova.assistant.data.kNovaThemes
+import com.nova.assistant.livekit.NovaLiveKitManager
+import com.nova.assistant.permissions.PermissionChecker
+import com.nova.assistant.ui.main.MainScreen
+import com.nova.assistant.ui.onboarding.OnboardingScreen
+import com.nova.assistant.ui.splash.SplashScreen
+import com.nova.assistant.ui.theme.NovaBackground
+import com.nova.assistant.ui.theme.NovaTheme
+import com.nova.assistant.voice.GeminiLiveEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+private enum class AppRoute { SPLASH, ONBOARDING, MAIN }
+
+class MainActivity : ComponentActivity() {
+    private lateinit var geminiLiveEngine: GeminiLiveEngine
+    private lateinit var liveKitManager: NovaLiveKitManager
+    private lateinit var configStore: NovaConfigStore
+    private val aiClient = NovaAiClient()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        geminiLiveEngine = GeminiLiveEngine(applicationContext)
+        liveKitManager = NovaLiveKitManager(applicationContext)
+        configStore = NovaConfigStore(applicationContext)
+
+        setContent {
+            val settings by configStore.settings.collectAsState()
+            val accent = Color(kNovaThemes.firstOrNull { it.id == settings.themeId }?.hex ?: 0xFF3EE6FF)
+
+            NovaTheme(accent = accent) {
+                var permissions by remember { mutableStateOf(PermissionChecker.snapshot(this)) }
+                var route by remember { mutableStateOf(AppRoute.SPLASH) }
+                val lifecycleOwner = LocalLifecycleOwner.current
+
+                // Re-check permissions automatically on return from Android Settings.
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            permissions = PermissionChecker.snapshot(this@MainActivity)
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                Surface(modifier = Modifier.fillMaxSize(), color = NovaBackground) {
+                    AnimatedContent(
+                        targetState = route,
+                        transitionSpec = {
+                            (fadeIn(tween(420)) + scaleIn(initialScale = 0.97f, animationSpec = tween(420))) togetherWith
+                                fadeOut(tween(260))
+                        },
+                        label = "appRouteTransition",
+                    ) { current ->
+                        when (current) {
+                            AppRoute.SPLASH -> SplashScreen(
+                                assistantName = settings.assistantName,
+                                accent = accent,
+                                edition = settings.orbEdition,
+                                onFinished = {
+                                    permissions = PermissionChecker.snapshot(this@MainActivity)
+                                    route = if (permissions.allCoreGranted) AppRoute.MAIN else AppRoute.ONBOARDING
+                                },
+                            )
+                            AppRoute.ONBOARDING -> OnboardingScreen(
+                                configStore = configStore,
+                                settings = settings,
+                                permissions = permissions,
+                                accent = accent,
+                                onRefreshPermissions = {
+                                    permissions = PermissionChecker.snapshot(this@MainActivity)
+                                },
+                                onContinue = { route = AppRoute.MAIN },
+                            )
+                            AppRoute.MAIN -> MainScreen(
+                                configStore = configStore,
+                                geminiLiveEngine = geminiLiveEngine,
+                                liveKitManager = liveKitManager,
+                                aiClient = aiClient,
+                                onOpenPermissions = { route = AppRoute.ONBOARDING },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        geminiLiveEngine.stop()
+        CoroutineScope(Dispatchers.IO).launch { liveKitManager.disconnect() }
+        super.onDestroy()
+    }
+}

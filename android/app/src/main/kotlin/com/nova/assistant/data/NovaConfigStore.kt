@@ -1,0 +1,195 @@
+package com.nova.assistant.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.nova.assistant.BuildConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+enum class OrbEdition(val id: String, val label: String, val tagline: String) {
+    NEURAL("neural", "Neural Nebula", "3D particle dust cloud & neural synapses"),
+    PRISM("prism", "Quantum Prism", "Geodesic lattice & harmonic rings"),
+    SINGULARITY("singularity", "Singularity", "Accretion disk & relativistic halo"),
+    HEART("heart", "Heart Pulse", "Warm harmonic pulse particle field"),
+    AETHER("aether", "Aether Matrix", "Radial spectrum matrix & ring array"),
+    SENTINEL("sentinel", "Sentinel Core", "Cybernetic wireframe visor core");
+
+    companion object {
+        fun fromId(id: String?): OrbEdition =
+            entries.firstOrNull { it.id == id } ?: NEURAL
+    }
+}
+
+data class NovaThemeSpec(
+    val id: String,
+    val label: String,
+    val hex: Long,
+)
+
+val kNovaThemes = listOf(
+    NovaThemeSpec("arc", "Arc Cyan", 0xFF3EE6FF),
+    NovaThemeSpec("ultron", "Nova Red", 0xFFFF2A1F),
+    NovaThemeSpec("neon", "Neon Blue", 0xFF2F9BFF),
+    NovaThemeSpec("crimson", "Crimson", 0xFFFF4D5E),
+    NovaThemeSpec("gold", "Solar Gold", 0xFFF59E0B),
+    NovaThemeSpec("emerald", "Emerald", 0xFF3DFFA8),
+    NovaThemeSpec("violet", "Violet", 0xFFB388FF),
+    NovaThemeSpec("sapphire", "Sapphire", 0xFF38BDF8),
+    NovaThemeSpec("rose", "Heart Rose", 0xFFFF4D8D),
+    NovaThemeSpec("aurora", "Aurora Mint", 0xFF00F5D4),
+)
+
+data class NovaAppSettings(
+    val assistantName: String = BuildConfig.DEFAULT_ASSISTANT_NAME,
+    val ownerName: String = BuildConfig.DEFAULT_OWNER_NAME,
+    val homeCity: String = BuildConfig.DEFAULT_HOME_CITY,
+    val language: String = "en-IN",
+    val orbEdition: OrbEdition = OrbEdition.NEURAL,
+    val themeId: String = "arc",
+    val preferredProvider: String = "gemini", // gemini | openrouter | groq
+    val geminiModel: String = "gemini-3.1-flash-lite",
+    val liveModel: String = "gemini-3.8-live",
+    val voiceName: String = "Leda",
+    val openRouterModel: String = "google/gemini-2.5-flash",
+    val groqModel: String = "llama-3.3-70b-versatile",
+    val nightModeAuto: Boolean = true,
+    val autoConnectLiveKit: Boolean = false,
+    val customRoomName: String = "nova-mobile-room",
+    val backendUrl: String = "",
+    val backendPin: String = "",
+    val googleApiKey: String = "",
+    val openRouterApiKey: String = "",
+    val groqApiKey: String = "",
+)
+
+/**
+ * Stores user API keys encrypted via Android KeyStore (AES-256-GCM) and
+ * UI/assistant preferences in SharedPreferences.
+ */
+class NovaConfigStore(context: Context) {
+    private val prefs = context.getSharedPreferences("nova_config_v2", Context.MODE_PRIVATE)
+    private val keyAlias = "nova_keystore_aes_v1"
+
+    private val _settings = MutableStateFlow(load())
+    val settings: StateFlow<NovaAppSettings> = _settings.asStateFlow()
+
+    val hasBuiltInLiveKit: Boolean
+        get() = BuildConfig.LIVEKIT_URL.isNotBlank() &&
+            BuildConfig.LIVEKIT_API_KEY.isNotBlank() &&
+            BuildConfig.LIVEKIT_API_SECRET.isNotBlank()
+
+    fun update(transform: (NovaAppSettings) -> NovaAppSettings) {
+        val next = transform(_settings.value)
+        save(next)
+        _settings.value = next
+    }
+
+    private fun load(): NovaAppSettings = NovaAppSettings(
+        assistantName = prefs.getString("assistantName", BuildConfig.DEFAULT_ASSISTANT_NAME)
+            ?: BuildConfig.DEFAULT_ASSISTANT_NAME,
+        ownerName = prefs.getString("ownerName", BuildConfig.DEFAULT_OWNER_NAME)
+            ?: BuildConfig.DEFAULT_OWNER_NAME,
+        homeCity = prefs.getString("homeCity", BuildConfig.DEFAULT_HOME_CITY)
+            ?: BuildConfig.DEFAULT_HOME_CITY,
+        language = prefs.getString("language", "en-IN") ?: "en-IN",
+        orbEdition = OrbEdition.fromId(prefs.getString("orbEdition", OrbEdition.NEURAL.id)),
+        themeId = prefs.getString("themeId", "arc") ?: "arc",
+        preferredProvider = prefs.getString("preferredProvider", "gemini") ?: "gemini",
+        geminiModel = (prefs.getString("geminiModel", "gemini-3.1-flash-lite") ?: "gemini-3.1-flash-lite")
+            .let { if (it.startsWith("gemini-2.") || it == "gemini-3.6-flash") "gemini-3.1-flash-lite" else it },
+        liveModel = (prefs.getString("liveModel", "gemini-3.8-live") ?: "gemini-3.8-live")
+            .let { if (it.startsWith("gemini-2.5-")) "gemini-3.8-live" else it },
+        voiceName = prefs.getString("voiceName", "Leda") ?: "Leda",
+        openRouterModel = prefs.getString("openRouterModel", "google/gemini-2.5-flash")
+            ?: "google/gemini-2.5-flash",
+        groqModel = prefs.getString("groqModel", "llama-3.3-70b-versatile")
+            ?: "llama-3.3-70b-versatile",
+        nightModeAuto = prefs.getBoolean("nightModeAuto", true),
+        autoConnectLiveKit = prefs.getBoolean("autoConnectLiveKit", false),
+        customRoomName = prefs.getString("customRoomName", "nova-mobile-room") ?: "nova-mobile-room",
+        backendUrl = prefs.getString("backendUrl", "") ?: "",
+        backendPin = decrypt(prefs.getString("enc_backend_pin", "")),
+        googleApiKey = decrypt(prefs.getString("enc_google_key", "")),
+        openRouterApiKey = decrypt(prefs.getString("enc_openrouter_key", "")),
+        groqApiKey = decrypt(prefs.getString("enc_groq_key", "")),
+    )
+
+    private fun save(s: NovaAppSettings) {
+        prefs.edit()
+            .putString("assistantName", s.assistantName.trim().ifEmpty { "Nova AI" })
+            .putString("ownerName", s.ownerName.trim().ifEmpty { "Boss" })
+            .putString("homeCity", s.homeCity.trim().ifEmpty { "Pune" })
+            .putString("language", s.language)
+            .putString("orbEdition", s.orbEdition.id)
+            .putString("themeId", s.themeId)
+            .putString("preferredProvider", s.preferredProvider)
+            .putString("geminiModel", s.geminiModel)
+            .putString("liveModel", s.liveModel)
+            .putString("voiceName", s.voiceName)
+            .putString("openRouterModel", s.openRouterModel)
+            .putString("groqModel", s.groqModel)
+            .putBoolean("nightModeAuto", s.nightModeAuto)
+            .putBoolean("autoConnectLiveKit", s.autoConnectLiveKit)
+            .putString("customRoomName", s.customRoomName.trim().ifEmpty { "nova-mobile-room" })
+            .putString("backendUrl", s.backendUrl.trim())
+            .putString("enc_backend_pin", encrypt(s.backendPin.trim()))
+            .putString("enc_google_key", encrypt(s.googleApiKey.trim()))
+            .putString("enc_openrouter_key", encrypt(s.openRouterApiKey.trim()))
+            .putString("enc_groq_key", encrypt(s.groqApiKey.trim()))
+            .apply()
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(keyAlias, null)
+        if (existing is SecretKey) return existing
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(
+                keyAlias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return gen.generateKey()
+    }
+
+    private fun encrypt(plain: String): String {
+        if (plain.isEmpty()) return ""
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val iv = cipher.iv
+            val enc = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            Base64.encodeToString(iv + enc, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun decrypt(encoded: String?): String {
+        if (encoded.isNullOrBlank()) return ""
+        return try {
+            val blob = Base64.decode(encoded, Base64.NO_WRAP)
+            if (blob.size < 13) return ""
+            val iv = blob.copyOfRange(0, 12)
+            val data = blob.copyOfRange(12, blob.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(data), Charsets.UTF_8)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+}

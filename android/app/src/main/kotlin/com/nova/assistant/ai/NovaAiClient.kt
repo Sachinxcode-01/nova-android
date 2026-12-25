@@ -1,0 +1,298 @@
+package com.nova.assistant.ai
+
+import com.nova.assistant.data.NovaAppSettings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class AiReplyResult(
+    val text: String,
+    val providerUsed: String,
+    val latencyMs: Long,
+)
+
+/**
+ * Multi-provider assistant client supporting Google Gemini, OpenRouter, and Groq
+ * with automatic failover across 404/429/500/503/timeouts, plus optional proxy
+ * routing through the standalone deployable nova_backend/.
+ */
+class NovaAiClient {
+    private fun systemPrompt(settings: NovaAppSettings): String = """
+You are ${settings.assistantName}, a modern, sharp Android AI assistant talking with ${settings.ownerName} (city: ${settings.homeCity}, language: ${settings.language}).
+Keep answers crisp, helpful, and conversational.
+When a visual card, checklist, metrics, or quick actions would help, append ONE fenced block using ```openui with a compact JSON object following this LibrarySpec:
+```openui
+{
+  "title": "Short card title",
+  "components": [
+    {"type": "metric", "label": "Label", "value": "Value", "delta": "+5%"},
+    {"type": "badge", "label": "Status", "tone": "info|success|warning"},
+    {"type": "list", "items": ["Step 1", "Step 2"]},
+    {"type": "callout", "title": "Tip", "body": "Details", "tone": "info"},
+    {"type": "action", "label": "Open Maps", "action": "deep_link|open_app|prompt", "value": "https://maps.google.com"}
+  ]
+}
+```
+Only emit the ```openui block when structured UI genuinely adds clarity.
+""".trimIndent()
+
+    suspend fun send(
+        prompt: String,
+        settings: NovaAppSettings,
+        imageBase64: String? = null,
+        imageMime: String = "image/jpeg",
+    ): Result<AiReplyResult> = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val hasImage = !imageBase64.isNullOrBlank()
+
+        // 1. Optional standalone backend proxy (for friends APK without local API keys)
+        val backendBase = settings.backendUrl.trim().trimEnd('/')
+        if (backendBase.isNotEmpty()) {
+            try {
+                val payload = JSONObject()
+                    .put("prompt", prompt)
+                    .put("system", systemPrompt(settings))
+                    .put("preferred_provider", settings.preferredProvider)
+                    .put("pin", settings.backendPin.trim())
+                    .apply {
+                        if (!imageBase64.isNullOrBlank()) {
+                            put("image_base64", imageBase64)
+                            put("image_mime", imageMime)
+                        }
+                    }
+                val raw = postJson(
+                    "$backendBase/api/chat",
+                    payload.toString(),
+                    if (settings.backendPin.isNotBlank()) mapOf("X-Nova-Pin" to settings.backendPin.trim()) else emptyMap(),
+                    readTimeoutMs = 35_000,
+                )
+                val obj = JSONObject(raw)
+                return@withContext Result.success(
+                    AiReplyResult(
+                        text = obj.optString("text", "No response returned."),
+                        providerUsed = "${obj.optString("provider", "backend")}/${obj.optString("model", "")}",
+                        latencyMs = System.currentTimeMillis() - start,
+                    ),
+                )
+            } catch (e: Exception) {
+                // Fall through to local keys if configured.
+                if (settings.googleApiKey.isBlank() && settings.openRouterApiKey.isBlank() && settings.groqApiKey.isBlank()) {
+                    return@withContext Result.failure(IllegalStateException("Backend error: ${e.message}"))
+                }
+            }
+        }
+
+        val ordered = buildProviderOrder(settings, requireVision = hasImage)
+        if (ordered.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    if (hasImage) "Add a Google Gemini or OpenRouter API key in Settings → Keys."
+                    else "Add a Google, OpenRouter, or Groq API key (or Backend URL) in Settings.",
+                ),
+            )
+        }
+
+        val errors = mutableListOf<String>()
+        for (provider in ordered) {
+            try {
+                val (reply, label) = when (provider) {
+                    "gemini" -> callGemini(prompt, settings, imageBase64, imageMime)
+                    "openrouter" -> callOpenAiCompat(
+                        endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                        apiKey = settings.openRouterApiKey,
+                        model = settings.openRouterModel,
+                        prompt = prompt,
+                        s = settings,
+                        imageBase64 = imageBase64,
+                        imageMime = imageMime,
+                    ) to "openrouter"
+                    "groq" -> callOpenAiCompat(
+                        endpoint = "https://api.groq.com/openai/v1/chat/completions",
+                        apiKey = settings.groqApiKey,
+                        model = settings.groqModel,
+                        prompt = prompt,
+                        s = settings,
+                    ) to "groq"
+                    else -> error("Unknown provider")
+                }
+                return@withContext Result.success(
+                    AiReplyResult(
+                        text = reply,
+                        providerUsed = label,
+                        latencyMs = System.currentTimeMillis() - start,
+                    ),
+                )
+            } catch (e: Exception) {
+                errors.add("$provider: ${e.message}")
+            }
+        }
+        Result.failure(IllegalStateException(errors.joinToString(" | ")))
+    }
+
+    private fun buildProviderOrder(s: NovaAppSettings, requireVision: Boolean = false): List<String> {
+        val available = buildMap {
+            if (s.googleApiKey.isNotBlank()) put("gemini", true)
+            if (s.openRouterApiKey.isNotBlank()) put("openrouter", true)
+            if (!requireVision && s.groqApiKey.isNotBlank()) put("groq", true)
+        }.keys.toMutableList()
+        if (s.preferredProvider in available) {
+            available.remove(s.preferredProvider)
+            available.add(0, s.preferredProvider)
+        }
+        return available
+    }
+
+    private fun callGemini(
+        prompt: String,
+        s: NovaAppSettings,
+        imageBase64: String? = null,
+        imageMime: String = "image/jpeg",
+    ): Pair<String, String> {
+        val partsArray = JSONArray().put(JSONObject().put("text", prompt))
+        if (!imageBase64.isNullOrBlank()) {
+            partsArray.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", imageMime)
+                        .put("data", imageBase64),
+                ),
+            )
+        }
+        val body = JSONObject()
+            .put(
+                "systemInstruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt(s)))),
+            )
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", partsArray),
+                ),
+            )
+
+        // Verified working fast models first, with full failover on 404/429/500/503/timeout.
+        val candidates = listOf(
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3-flash-preview",
+            s.geminiModel.trim().removePrefix("models/"),
+            "gemini-3.6-flash",
+            "gemini-flash-latest",
+        ).filter { it.isNotBlank() && !it.startsWith("gemini-2.") }.distinct()
+
+        var lastError: Exception? = null
+        for (modelId in candidates) {
+            try {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=${s.googleApiKey}"
+                val raw = postJson(url, body.toString(), emptyMap(), readTimeoutMs = 16_000)
+                val json = JSONObject(raw)
+                val parts = json.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                val sb = StringBuilder()
+                if (parts != null) {
+                    for (i in 0 until parts.length()) {
+                        sb.append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                    }
+                }
+                return sb.toString().trim().ifEmpty { "No response returned." } to modelId
+            } catch (e: Exception) {
+                lastError = e
+                val msg = e.message.orEmpty()
+                val retryable = msg.contains("HTTP 404") ||
+                    msg.contains("HTTP 429") ||
+                    msg.contains("HTTP 500") ||
+                    msg.contains("HTTP 503") ||
+                    msg.contains("timed out", ignoreCase = true)
+                if (!retryable) throw e
+            }
+        }
+        throw lastError ?: IllegalStateException("No Gemini model responded")
+    }
+
+    private fun callOpenAiCompat(
+        endpoint: String,
+        apiKey: String,
+        model: String,
+        prompt: String,
+        s: NovaAppSettings,
+        imageBase64: String? = null,
+        imageMime: String = "image/jpeg",
+    ): String {
+        val userContent: Any = if (!imageBase64.isNullOrBlank()) {
+            JSONArray()
+                .put(JSONObject().put("type", "text").put("text", prompt))
+                .put(
+                    JSONObject()
+                        .put("type", "image_url")
+                        .put("image_url", JSONObject().put("url", "data:$imageMime;base64,$imageBase64")),
+                )
+        } else {
+            prompt
+        }
+        val body = JSONObject()
+            .put("model", model)
+            .put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", systemPrompt(s)))
+                    .put(JSONObject().put("role", "user").put("content", userContent)),
+            )
+        val raw = postJson(
+            endpoint,
+            body.toString(),
+            mapOf("Authorization" to "Bearer $apiKey"),
+            readTimeoutMs = 25_000,
+        )
+        val json = JSONObject(raw)
+        return json.optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?.optString("content")
+            ?.trim()
+            .orEmpty()
+            .ifEmpty { "No response returned." }
+    }
+
+    private fun postJson(
+        urlStr: String,
+        body: String,
+        extraHeaders: Map<String, String>,
+        readTimeoutMs: Int = 20_000,
+    ): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 10_000
+            readTimeout = readTimeoutMs
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val detail = try {
+                    val errObj = JSONObject(responseText).optJSONObject("error")
+                    errObj?.optString("message").orEmpty().ifBlank { responseText.take(180) }
+                } catch (_: Exception) {
+                    responseText.take(180)
+                }
+                throw IllegalStateException("HTTP $code: $detail")
+            }
+            return responseText
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

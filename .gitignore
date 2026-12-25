@@ -1,0 +1,27 @@
+# Secrets & local env
+.env
+*.env
+!.env.example
+livekit.env
+local.properties
+*.keystore
+*.jks
+
+# Build outputs
+**/build/
+**/.gradle/
+**/.kotlin/
+**/.idea/
+**/*.apk
+**/*.aab
+**/*.iml
+**/*.log
+
+# Python
+**/__pycache__/
+**/*.pyc
+.venv/
+
+# OS
+.DS_Store
+Thumbs.db
