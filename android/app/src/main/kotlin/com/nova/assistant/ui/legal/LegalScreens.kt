@@ -18,7 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -226,7 +226,7 @@ private fun AboutContent(
         Spacer(modifier = Modifier.height(8.dp))
         ShadcnButton(
             text = "Open GitHub Repository",
-            icon = Icons.Outlined.OpenInNew,
+            icon = Icons.AutoMirrored.Outlined.OpenInNew,
             variant = ShadcnButtonVariant.Outline,
             onClick = { onOpenUrl("https://github.com/Sachinxcode-01/nova-android") },
             modifier = Modifier.fillMaxWidth(),
@@ -234,7 +234,7 @@ private fun AboutContent(
         Spacer(modifier = Modifier.height(8.dp))
         ShadcnButton(
             text = "Report a Bug / Request Feature",
-            icon = Icons.Outlined.OpenInNew,
+            icon = Icons.AutoMirrored.Outlined.OpenInNew,
             variant = ShadcnButtonVariant.Secondary,
             onClick = { onOpenUrl("https://github.com/Sachinxcode-01/nova-android/issues") },
             modifier = Modifier.fillMaxWidth(),

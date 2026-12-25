@@ -7,6 +7,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CenterFocusWeak
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Layers
@@ -110,6 +113,7 @@ import com.nova.assistant.ui.shadcn.ShadcnToggleRow
 import com.nova.assistant.ui.theme.ShadcnTokens
 import com.nova.assistant.ui.vision.VisionScreen
 import com.nova.assistant.voice.GeminiLiveEngine
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private data class ChatEntry(
@@ -143,7 +147,15 @@ fun MainScreen(
     val accent = Color(kNovaThemes.firstOrNull { it.id == settings.themeId }?.hex ?: 0xFF38BDF8)
     var selectedTab by remember { mutableIntStateOf(0) }
     var activeInfoPage by remember { mutableStateOf<InfoPageType?>(null) }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
     val chatEntries = remember { mutableStateListOf<ChatEntry>() }
+
+    LaunchedEffect(toastMessage) {
+        if (toastMessage != null) {
+            delay(2400L)
+            toastMessage = null
+        }
+    }
 
     if (activeInfoPage != null) {
         InfoDocumentScreen(
@@ -162,41 +174,88 @@ fun MainScreen(
             .imePadding(),
     ) {
         // Content region (strictly bounded above nav bar — zero overlap on any phone size)
-        AnimatedContent(
-            targetState = selectedTab,
-            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            label = "mainTabTransition",
-        ) { tab ->
-            when (tab) {
-                0 -> CleanVoiceHomeTab(
-                    settings = settings,
-                    accent = accent,
-                    geminiLiveEngine = geminiLiveEngine,
-                    onOpenSettings = { selectedTab = 3 },
-                    onOpenPermissions = onOpenPermissions,
-                )
-                1 -> NovaAiChatTab(
-                    settings = settings,
-                    accent = accent,
-                    aiClient = aiClient,
-                    entries = chatEntries,
-                )
-                2 -> VisionScreen(
-                    settings = settings,
-                    accent = accent,
-                    aiClient = aiClient,
-                )
-                else -> SettingsTab(
-                    configStore = configStore,
-                    settings = settings,
-                    accent = accent,
-                    liveKitManager = liveKitManager,
-                    onOpenPermissions = onOpenPermissions,
-                    onOpenInfoPage = { activeInfoPage = it },
-                )
+        ) {
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                modifier = Modifier.fillMaxSize(),
+                label = "mainTabTransition",
+            ) { tab ->
+                when (tab) {
+                    0 -> CleanVoiceHomeTab(
+                        settings = settings,
+                        accent = accent,
+                        geminiLiveEngine = geminiLiveEngine,
+                        onOpenSettings = { selectedTab = 3 },
+                        onOpenPermissions = onOpenPermissions,
+                    )
+                    1 -> NovaAiChatTab(
+                        settings = settings,
+                        accent = accent,
+                        aiClient = aiClient,
+                        entries = chatEntries,
+                    )
+                    2 -> VisionScreen(
+                        settings = settings,
+                        accent = accent,
+                        aiClient = aiClient,
+                    )
+                    else -> SettingsTab(
+                        configStore = configStore,
+                        settings = settings,
+                        accent = accent,
+                        liveKitManager = liveKitManager,
+                        onOpenPermissions = onOpenPermissions,
+                        onOpenInfoPage = { activeInfoPage = it },
+                        onShowToast = { msg -> toastMessage = msg },
+                    )
+                }
+            }
+
+            // Animated shadcn/ui Sonner-style toast anchored cleanly above the bottom nav bar
+            AnimatedVisibility(
+                visible = toastMessage != null,
+                enter = slideInVertically(
+                    animationSpec = tween(260),
+                    initialOffsetY = { it / 2 },
+                ) + fadeIn(tween(220)),
+                exit = slideOutVertically(
+                    animationSpec = tween(200),
+                    targetOffsetY = { it / 2 },
+                ) + fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+            ) {
+                Surface(
+                    color = ShadcnTokens.Muted,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ShadcnTokens.Success.copy(alpha = 0.45f)),
+                    shadowElevation = 8.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = ShadcnTokens.Success,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = toastMessage.orEmpty(),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = ShadcnTokens.Foreground,
+                        )
+                    }
+                }
             }
         }
 
@@ -636,6 +695,7 @@ private fun SettingsTab(
     liveKitManager: NovaLiveKitManager,
     onOpenPermissions: () -> Unit,
     onOpenInfoPage: (InfoPageType) -> Unit,
+    onShowToast: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -651,7 +711,6 @@ private fun SettingsTab(
     var assistantName by remember(settings.assistantName) { mutableStateOf(settings.assistantName) }
     var ownerName by remember(settings.ownerName) { mutableStateOf(settings.ownerName) }
     var city by remember(settings.homeCity) { mutableStateOf(settings.homeCity) }
-    var savedMsg by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -691,7 +750,7 @@ private fun SettingsTab(
                                 configStore.update {
                                     it.copy(assistantName = assistantName, ownerName = ownerName, homeCity = city)
                                 }
-                                savedMsg = true
+                                onShowToast("Successfully Saved")
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -722,7 +781,7 @@ private fun SettingsTab(
                                 configStore.update {
                                     it.copy(googleApiKey = googleKey, openRouterApiKey = openRouterKey, groqApiKey = groqKey)
                                 }
-                                savedMsg = true
+                                onShowToast("Successfully Saved")
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -837,7 +896,7 @@ private fun SettingsTab(
                             text = "Save Backend",
                             onClick = {
                                 configStore.update { it.copy(backendUrl = backendUrl, backendPin = backendPin) }
-                                savedMsg = true
+                                onShowToast("Successfully Saved")
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -934,7 +993,7 @@ private fun SettingsTab(
                                 onClick = {
                                     configStore.clearAllData()
                                     showResetConfirm = false
-                                    savedMsg = true
+                                    onShowToast("Local Data Cleared")
                                 },
                             ) {
                                 Text("Clear", color = ShadcnTokens.Destructive)
@@ -948,10 +1007,6 @@ private fun SettingsTab(
                     )
                 }
             }
-        }
-
-        if (savedMsg) {
-            ShadcnBadge(text = "Saved securely", tone = ShadcnTokens.Success, filled = true)
         }
     }
 }
