@@ -3,6 +3,7 @@ package com.nova.assistant
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import com.nova.assistant.data.NovaHistoryStore
 
 class NovaApp : Application() {
     companion object {
@@ -11,6 +12,7 @@ class NovaApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        NovaHistoryStore.init(this)
         val channel = NotificationChannel(
             FOREGROUND_CHANNEL_ID,
             "Nova Voice Assistant",

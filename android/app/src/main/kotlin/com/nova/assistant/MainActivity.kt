@@ -13,6 +13,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,7 @@ import com.nova.assistant.ui.splash.SplashScreen
 import com.nova.assistant.ui.theme.NovaBackground
 import com.nova.assistant.ui.theme.NovaTheme
 import com.nova.assistant.voice.GeminiLiveEngine
+import com.nova.assistant.voice.WakeWordListener
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -42,6 +44,7 @@ private enum class AppRoute { SPLASH, ONBOARDING, MAIN }
 
 class MainActivity : ComponentActivity() {
     private lateinit var geminiLiveEngine: GeminiLiveEngine
+    private lateinit var wakeWordListener: WakeWordListener
     private lateinit var liveKitManager: NovaLiveKitManager
     private lateinit var configStore: NovaConfigStore
     private val aiClient = NovaAiClient()
@@ -49,9 +52,26 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        geminiLiveEngine = GeminiLiveEngine(applicationContext)
-        liveKitManager = NovaLiveKitManager(applicationContext)
         configStore = NovaConfigStore(applicationContext)
+        liveKitManager = NovaLiveKitManager(applicationContext)
+
+        geminiLiveEngine = GeminiLiveEngine(
+            context = applicationContext,
+            onSessionStateChanged = { active ->
+                if (active) {
+                    wakeWordListener.pauseForVoiceSession()
+                } else if (configStore.settings.value.wakeWordEnabled) {
+                    wakeWordListener.resumeAfterVoiceSession(delayMs = 900L)
+                }
+            },
+        )
+
+        wakeWordListener = WakeWordListener(applicationContext) {
+            val s = configStore.settings.value
+            if (s.googleApiKey.isNotBlank() && !geminiLiveEngine.isRunning()) {
+                geminiLiveEngine.start(settings = s, liveModel = s.liveModel)
+            }
+        }
 
         setContent {
             val settings by configStore.settings.collectAsState()
@@ -61,6 +81,19 @@ class MainActivity : ComponentActivity() {
                 var permissions by remember { mutableStateOf(PermissionChecker.snapshot(this)) }
                 var route by remember { mutableStateOf(AppRoute.SPLASH) }
                 val lifecycleOwner = LocalLifecycleOwner.current
+
+                // Keep "Hey Nova" wake-word listener synced with Settings toggle & permission state.
+                LaunchedEffect(route, settings.wakeWordEnabled, permissions.microphone, settings.googleApiKey) {
+                    val shouldWake = route == AppRoute.MAIN &&
+                        settings.wakeWordEnabled &&
+                        permissions.microphone &&
+                        settings.googleApiKey.isNotBlank()
+                    if (shouldWake) {
+                        if (!geminiLiveEngine.isRunning()) wakeWordListener.start()
+                    } else {
+                        wakeWordListener.stop()
+                    }
+                }
 
                 // Re-check permissions automatically on return from Android Settings.
                 DisposableEffect(lifecycleOwner) {
@@ -117,6 +150,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        wakeWordListener.stop()
         geminiLiveEngine.stop()
         CoroutineScope(Dispatchers.IO).launch { liveKitManager.disconnect() }
         super.onDestroy()

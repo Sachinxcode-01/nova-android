@@ -61,6 +61,8 @@ data class NovaAppSettings(
     val openRouterModel: String = "google/gemini-2.5-flash",
     val groqModel: String = "llama-3.3-70b-versatile",
     val nightModeAuto: Boolean = true,
+    val speakingPace: String = "slow", // slow | natural | brisk
+    val wakeWordEnabled: Boolean = true,
     val autoConnectLiveKit: Boolean = false,
     val acceptedTerms: Boolean = false,
     val customRoomName: String = "nova-mobile-room",
@@ -95,6 +97,7 @@ class NovaConfigStore(context: Context) {
 
     fun clearAllData() {
         prefs.edit().clear().apply()
+        NovaHistoryStore.clearAll()
         _settings.value = NovaAppSettings()
     }
 
@@ -119,6 +122,8 @@ class NovaConfigStore(context: Context) {
         groqModel = prefs.getString("groqModel", "llama-3.3-70b-versatile")
             ?: "llama-3.3-70b-versatile",
         nightModeAuto = prefs.getBoolean("nightModeAuto", true),
+        speakingPace = prefs.getString("speakingPace", "slow") ?: "slow",
+        wakeWordEnabled = prefs.getBoolean("wakeWordEnabled", true),
         autoConnectLiveKit = prefs.getBoolean("autoConnectLiveKit", false),
         acceptedTerms = prefs.getBoolean("acceptedTerms", false),
         customRoomName = prefs.getString("customRoomName", "nova-mobile-room") ?: "nova-mobile-room",
@@ -144,6 +149,8 @@ class NovaConfigStore(context: Context) {
             .putString("openRouterModel", s.openRouterModel)
             .putString("groqModel", s.groqModel)
             .putBoolean("nightModeAuto", s.nightModeAuto)
+            .putString("speakingPace", s.speakingPace)
+            .putBoolean("wakeWordEnabled", s.wakeWordEnabled)
             .putBoolean("autoConnectLiveKit", s.autoConnectLiveKit)
             .putBoolean("acceptedTerms", s.acceptedTerms)
             .putString("customRoomName", s.customRoomName.trim().ifEmpty { "nova-mobile-room" })

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
@@ -88,6 +89,7 @@ import com.nova.assistant.ai.NovaAiClient
 import com.nova.assistant.core.NovaStateHolder
 import com.nova.assistant.data.NovaAppSettings
 import com.nova.assistant.data.NovaConfigStore
+import com.nova.assistant.data.NovaHistoryStore
 import com.nova.assistant.data.OrbEdition
 import com.nova.assistant.data.kNovaThemes
 import com.nova.assistant.launcher.AppLauncher
@@ -96,6 +98,7 @@ import com.nova.assistant.livekit.NovaLiveKitManager
 import com.nova.assistant.permissions.PermissionChecker
 import com.nova.assistant.service.NovaForegroundService
 import com.nova.assistant.ui.components.NovaOrb
+import com.nova.assistant.ui.history.HistoryScreen
 import com.nova.assistant.ui.legal.InfoDocumentScreen
 import com.nova.assistant.ui.legal.InfoPageType
 import com.nova.assistant.ui.openui.OpenUiCardView
@@ -144,8 +147,10 @@ fun MainScreen(
     val accent = Color(kNovaThemes.firstOrNull { it.id == settings.themeId }?.hex ?: 0xFF38BDF8)
     var selectedTab by remember { mutableIntStateOf(0) }
     var activeInfoPage by remember { mutableStateOf<InfoPageType?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
     val chatEntries = remember { mutableStateListOf<ChatEntry>() }
+    var activeChatThreadId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(toastMessage) {
         if (toastMessage != null) {
@@ -158,6 +163,30 @@ fun MainScreen(
         InfoDocumentScreen(
             page = activeInfoPage!!,
             onBack = { activeInfoPage = null },
+        )
+        return
+    }
+
+    if (showHistory) {
+        HistoryScreen(
+            onBack = { showHistory = false },
+            onResumeChat = { thread ->
+                chatEntries.clear()
+                thread.messages.forEach { m ->
+                    chatEntries.add(
+                        ChatEntry(
+                            id = m.id,
+                            isUser = m.role == "user",
+                            rawText = m.text,
+                            meta = m.meta,
+                        ),
+                    )
+                }
+                activeChatThreadId = thread.id
+                showHistory = false
+                selectedTab = 1
+            },
+            onShowToast = { msg -> toastMessage = msg },
         )
         return
     }
@@ -189,12 +218,16 @@ fun MainScreen(
                         geminiLiveEngine = geminiLiveEngine,
                         onOpenSettings = { selectedTab = 2 },
                         onOpenPermissions = onOpenPermissions,
+                        onOpenHistory = { showHistory = true },
                     )
                     1 -> NovaAiChatTab(
                         settings = settings,
                         accent = accent,
                         aiClient = aiClient,
                         entries = chatEntries,
+                        activeThreadId = activeChatThreadId,
+                        onThreadIdChanged = { activeChatThreadId = it },
+                        onOpenHistory = { showHistory = true },
                     )
                     else -> SettingsTab(
                         configStore = configStore,
@@ -202,6 +235,7 @@ fun MainScreen(
                         accent = accent,
                         liveKitManager = liveKitManager,
                         onOpenPermissions = onOpenPermissions,
+                        onOpenHistory = { showHistory = true },
                         onOpenInfoPage = { activeInfoPage = it },
                         onShowToast = { msg -> toastMessage = msg },
                     )
@@ -301,6 +335,7 @@ private fun CleanVoiceHomeTab(
     geminiLiveEngine: GeminiLiveEngine,
     onOpenSettings: () -> Unit,
     onOpenPermissions: () -> Unit,
+    onOpenHistory: () -> Unit,
 ) {
     val context = LocalContext.current
     val ui by NovaStateHolder.state.collectAsState()
@@ -354,8 +389,13 @@ private fun CleanVoiceHomeTab(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                IconButton(onClick = onOpenPermissions) {
-                    Icon(Icons.Outlined.Shield, contentDescription = "Permissions", tint = ShadcnTokens.MutedForeground)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onOpenHistory) {
+                        Icon(Icons.Outlined.History, contentDescription = "History", tint = ShadcnTokens.MutedForeground)
+                    }
+                    IconButton(onClick = onOpenPermissions) {
+                        Icon(Icons.Outlined.Shield, contentDescription = "Permissions", tint = ShadcnTokens.MutedForeground)
+                    }
                 }
             }
 
@@ -415,6 +455,7 @@ private fun CleanVoiceHomeTab(
                 Text(
                     text = if (!hasKey) "Add your Google API key in Settings"
                     else if (ui.isConnected) "Listening — speak anytime"
+                    else if (settings.wakeWordEnabled) "Say \"Hey Nova\" or tap the orb"
                     else "Tap the orb to start talking",
                     fontSize = 13.sp,
                     color = if (!hasKey) ShadcnTokens.Warning else ShadcnTokens.MutedForeground,
@@ -457,6 +498,9 @@ private fun NovaAiChatTab(
     accent: Color,
     aiClient: NovaAiClient,
     entries: MutableList<ChatEntry>,
+    activeThreadId: String?,
+    onThreadIdChanged: (String?) -> Unit,
+    onOpenHistory: () -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -469,22 +513,26 @@ private fun NovaAiChatTab(
     fun submit(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty() || busy) return
+        val tid = activeThreadId ?: NovaHistoryStore.startThread("chat", clean.take(42)).also(onThreadIdChanged)
         val history = entries
             .filter { it.meta != "Error" }
             .map { (if (it.isUser) "user" else "assistant") to it.rawText }
         entries.add(ChatEntry("u_${System.currentTimeMillis()}", true, clean))
+        NovaHistoryStore.appendMessage(tid, "user", clean, sourceFallback = "chat")
         busy = true
         scope.launch {
             aiClient.send(clean, settings, history = history).fold(
                 onSuccess = { reply ->
+                    val meta = "${reply.providerUsed} • ${reply.latencyMs}ms"
                     entries.add(
                         ChatEntry(
                             id = "a_${System.currentTimeMillis()}",
                             isUser = false,
                             rawText = reply.text,
-                            meta = "${reply.providerUsed} • ${reply.latencyMs}ms",
+                            meta = meta,
                         ),
                     )
+                    NovaHistoryStore.appendMessage(tid, "assistant", reply.text, meta = meta, sourceFallback = "chat")
                 },
                 onFailure = { err ->
                     entries.add(
@@ -518,13 +566,21 @@ private fun NovaAiChatTab(
                 Text("Nova AI", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 ShadcnBadge(text = settings.geminiModel)
             }
-            ShadcnButton(
-                text = "New",
-                icon = Icons.Outlined.Add,
-                variant = ShadcnButtonVariant.Outline,
-                heightDp = 34,
-                onClick = { entries.clear() },
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                IconButton(onClick = onOpenHistory, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Outlined.History, contentDescription = "History", tint = ShadcnTokens.MutedForeground, modifier = Modifier.size(19.dp))
+                }
+                ShadcnButton(
+                    text = "New",
+                    icon = Icons.Outlined.Add,
+                    variant = ShadcnButtonVariant.Outline,
+                    heightDp = 34,
+                    onClick = {
+                        entries.clear()
+                        onThreadIdChanged(null)
+                    },
+                )
+            }
         }
         HorizontalDivider(color = ShadcnTokens.Border)
 
@@ -688,6 +744,7 @@ private fun SettingsTab(
     accent: Color,
     liveKitManager: NovaLiveKitManager,
     onOpenPermissions: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenInfoPage: (InfoPageType) -> Unit,
     onShowToast: (String) -> Unit,
 ) {
@@ -747,6 +804,23 @@ private fun SettingsTab(
                                 )
                             }
                         }
+                        Text("Speaking Pace", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("slow" to "Slow", "natural" to "Natural", "brisk" to "Brisk").forEach { (id, label) ->
+                                ShadcnButton(
+                                    text = label,
+                                    variant = if (settings.speakingPace == id) ShadcnButtonVariant.Primary else ShadcnButtonVariant.Outline,
+                                    heightDp = 34,
+                                    onClick = { configStore.update { it.copy(speakingPace = id) } },
+                                )
+                            }
+                        }
+                        ShadcnToggleRow(
+                            title = "\"Hey Nova\" Wake Word",
+                            description = "Hands-free wake listener when Voice is idle.",
+                            checked = settings.wakeWordEnabled,
+                            onCheckedChange = { v -> configStore.update { it.copy(wakeWordEnabled = v) } },
+                        )
                         ShadcnToggleRow(
                             title = "Night Mode (22:00–00:00)",
                             description = "Calmer, softer responses late at night.",
@@ -878,8 +952,20 @@ private fun SettingsTab(
             }
             else -> {
                 val ok = LiveKitTokenGenerator.hasBuiltInCredentials()
+                val storeSnap by NovaHistoryStore.snapshot.collectAsState()
                 var backendUrl by remember(settings.backendUrl) { mutableStateOf(settings.backendUrl) }
                 var backendPin by remember(settings.backendPin) { mutableStateOf(settings.backendPin) }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ShadcnStatTile("History", "${storeSnap.threads.size}", "Saved Chats", modifier = Modifier.weight(1f))
+                    ShadcnStatTile("Memory", "${storeSnap.facts.size}", "${storeSnap.reminders.count { !it.done }} Reminders", modifier = Modifier.weight(1f))
+                }
+                ShadcnButton(
+                    text = "Open Conversation History",
+                    icon = Icons.Outlined.History,
+                    variant = ShadcnButtonVariant.Outline,
+                    onClick = onOpenHistory,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ShadcnStatTile("Backend", if (settings.backendUrl.isNotBlank()) "Linked" else "Local", "API / Token", valueColor = if (settings.backendUrl.isNotBlank()) ShadcnTokens.Success else ShadcnTokens.MutedForeground, modifier = Modifier.weight(1f))
                     ShadcnStatTile("Overlay", if (perms.overlay) "Ready" else "Off", "System", valueColor = if (perms.overlay) ShadcnTokens.Success else ShadcnTokens.Warning, modifier = Modifier.weight(1f))

@@ -2,6 +2,10 @@ package com.nova.assistant.ai
 
 import com.nova.assistant.core.NovaSystemPrompt
 import com.nova.assistant.data.NovaAppSettings
+import com.nova.assistant.intelligence.EmotionEngine
+import com.nova.assistant.intelligence.HumanPresence
+import com.nova.assistant.intelligence.NightModeManager
+import com.nova.assistant.intelligence.RoastManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -22,8 +26,8 @@ data class AiReplyResult(
  * routing through the standalone deployable nova_backend/.
  */
 class NovaAiClient {
-    private fun systemPrompt(settings: NovaAppSettings): String = """
-${NovaSystemPrompt.buildForSession(settings)}
+    private fun systemPrompt(settings: NovaAppSettings, extraHint: String = ""): String = """
+${NovaSystemPrompt.buildForSession(settings, isReconnect = false, extraTurnHint = extraHint)}
 
 When a visual card, checklist, metrics, or quick actions genuinely helps clarity, you may append ONE fenced block using ```openui with a compact JSON object:
 ```openui
@@ -50,6 +54,12 @@ Do not force a card on casual human chat.
     ): Result<AiReplyResult> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val hasImage = !imageBase64.isNullOrBlank()
+        val emo = EmotionEngine.analyzeUserUtterance(prompt)
+        val listeningCue = HumanPresence.observeUserMessage(prompt, settings.language, emo.mood)
+        val roastCue = RoastManager.observeUserMessage(prompt)
+        val nightCue = NightModeManager.parseCommand(prompt)?.let { NightModeManager.applyCommand(it, settings.nightModeAuto) }.orEmpty()
+        val turnHint = listOf(listeningCue, roastCue, nightCue).filter { it.isNotBlank() }.joinToString("\n")
+        val sysText = systemPrompt(settings, turnHint)
 
         // 1. Optional standalone backend proxy (for friends APK without local API keys)
         val backendBase = settings.backendUrl.trim().trimEnd('/')
@@ -57,7 +67,7 @@ Do not force a card on casual human chat.
             try {
                 val payload = JSONObject()
                     .put("prompt", prompt)
-                    .put("system", systemPrompt(settings))
+                    .put("system", sysText)
                     .put("preferred_provider", settings.preferredProvider)
                     .put("pin", settings.backendPin.trim())
                     .apply {
@@ -102,7 +112,7 @@ Do not force a card on casual human chat.
         for (provider in ordered) {
             try {
                 val (reply, label) = when (provider) {
-                    "gemini" -> callGemini(prompt, settings, imageBase64, imageMime, history)
+                    "gemini" -> callGemini(prompt, settings, imageBase64, imageMime, history, sysText)
                     "openrouter" -> callOpenAiCompat(
                         endpoint = "https://openrouter.ai/api/v1/chat/completions",
                         apiKey = settings.openRouterApiKey,
@@ -112,6 +122,7 @@ Do not force a card on casual human chat.
                         imageBase64 = imageBase64,
                         imageMime = imageMime,
                         history = history,
+                        sysText = sysText,
                     ) to "openrouter"
                     "groq" -> callOpenAiCompat(
                         endpoint = "https://api.groq.com/openai/v1/chat/completions",
@@ -120,6 +131,7 @@ Do not force a card on casual human chat.
                         prompt = prompt,
                         s = settings,
                         history = history,
+                        sysText = sysText,
                     ) to "groq"
                     else -> error("Unknown provider")
                 }
@@ -156,6 +168,7 @@ Do not force a card on casual human chat.
         imageBase64: String? = null,
         imageMime: String = "image/jpeg",
         history: List<Pair<String, String>> = emptyList(),
+        sysText: String = "",
     ): Pair<String, String> {
         val contents = JSONArray()
         for ((role, text) in history.takeLast(14)) {
@@ -185,7 +198,7 @@ Do not force a card on casual human chat.
         val body = JSONObject()
             .put(
                 "systemInstruction",
-                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt(s)))),
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysText.ifBlank { systemPrompt(s) }))),
             )
             .put("contents", contents)
 
@@ -239,6 +252,7 @@ Do not force a card on casual human chat.
         imageBase64: String? = null,
         imageMime: String = "image/jpeg",
         history: List<Pair<String, String>> = emptyList(),
+        sysText: String = "",
     ): String {
         val userContent: Any = if (!imageBase64.isNullOrBlank()) {
             JSONArray()
@@ -251,7 +265,7 @@ Do not force a card on casual human chat.
         } else {
             prompt
         }
-        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt(s)))
+        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", sysText.ifBlank { systemPrompt(s) }))
         for ((role, text) in history.takeLast(14)) {
             if (text.isBlank()) continue
             messages.put(JSONObject().put("role", if (role == "assistant") "assistant" else "user").put("content", text))

@@ -3,7 +3,9 @@ package com.nova.assistant.voice
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -15,6 +17,11 @@ import com.nova.assistant.core.NovaSystemPrompt
 import com.nova.assistant.core.OrbState
 import com.nova.assistant.core.ToolCallLog
 import com.nova.assistant.data.NovaAppSettings
+import com.nova.assistant.data.NovaHistoryStore
+import com.nova.assistant.intelligence.EmotionEngine
+import com.nova.assistant.intelligence.HumanPresence
+import com.nova.assistant.intelligence.NightModeManager
+import com.nova.assistant.intelligence.RoastManager
 import com.nova.assistant.tools.NovaToolExecutor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,19 +42,26 @@ import kotlin.math.sqrt
 /**
  * Direct standalone Gemini Live API WebSocket voice engine for Android.
  *
- * Works end-to-end with zero PC server required:
- * - 16 kHz PCM16 mono AudioRecord with AcousticEchoCanceler + NoiseSuppressor
- * - 24 kHz PCM16 mono AudioTrack streaming playback with instant barge-in flush
- * - Real-time RMS audio level feed driving the volumetric particle orb
- * - Full Gemini Live function calling wired directly into NovaToolExecutor
+ * Anti-self-talk & anti-repetition engineering:
+ * - Engages AudioManager.MODE_IN_COMMUNICATION + AudioTrack USAGE_VOICE_COMMUNICATION
+ *   so Android hardware AcousticEchoCanceler uses speaker playback as its exact reference.
+ * - Tracks actual queued AudioTrack playback end timestamp (24kHz PCM16 mono = 48 bytes/ms)
+ *   plus a post-playback acoustic decay window so speaker tail never re-triggers the mic.
+ * - Requires sustained 2-frame barge-in RMS on speakerphone (lower threshold on headset/BT).
+ * - Rejects echoed transcripts matching Nova's own last spoken reply.
+ * - Tunes Gemini Live automaticActivityDetection (START_SENSITIVITY_LOW, silenceDurationMs 700).
+ * - Persists every completed voice turn in NovaHistoryStore and injects recent context on reconnect.
  */
-class GeminiLiveEngine(context: Context) {
+class GeminiLiveEngine(
+    context: Context,
+    private val onSessionStateChanged: ((active: Boolean) -> Unit)? = null,
+) {
     private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val toolExecutor = NovaToolExecutor(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val client = OkHttpClient.Builder()
-        // Disable aggressive OkHttp ping/pong kills on mobile networks during Live audio bursts.
         .pingInterval(0, TimeUnit.SECONDS)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -64,7 +78,22 @@ class GeminiLiveEngine(context: Context) {
     @Volatile
     private var speaking = false
     @Volatile
-    private var lastAudioPlayedAtMs = 0L
+    private var playbackEndAtMs = 0L
+    @Volatile
+    private var activeThreadId: String? = null
+    @Volatile
+    private var lastAssistantSpokenNorm: String = ""
+    @Volatile
+    private var lastAssistantSpokenRaw: String = ""
+    @Volatile
+    private var prevAudioMode: Int = AudioManager.MODE_NORMAL
+    @Volatile
+    private var audioModeActive = false
+    @Volatile
+    private var userSpokeSinceLastTurn = false
+    @Volatile
+    private var consecutiveAutoTurns = 0
+
     private var lastSettings: NovaAppSettings? = null
     private var lastLiveModel: String = "gemini-3.8-live"
     private var reconnectAttempts = 0
@@ -76,34 +105,44 @@ class GeminiLiveEngine(context: Context) {
 
     private val userCaptionBuf = StringBuilder()
     private val assistantCaptionBuf = StringBuilder()
+    private val bufLock = Any()
 
     fun isRunning(): Boolean = running
 
     fun start(
         settings: NovaAppSettings,
         liveModel: String = "gemini-3.8-live",
+        initialThreadId: String? = null,
     ) {
-        stop(resetUserFlag = false)
+        stop(resetUserFlag = false, notifyCallback = false)
         userStopped = false
         lastSettings = settings
         lastLiveModel = liveModel
         reconnectAttempts = 0
-        connectInternal(settings, liveModel)
+        consecutiveAutoTurns = 0
+        userSpokeSinceLastTurn = false
+        activeThreadId = initialThreadId ?: NovaHistoryStore.startThread("voice", "Voice Chat")
+        onSessionStateChanged?.invoke(true)
+        enterCommunicationAudioMode()
+        connectInternal(settings, liveModel, isReconnect = false)
     }
 
     private fun connectInternal(
         settings: NovaAppSettings,
         liveModel: String,
+        isReconnect: Boolean,
     ) {
         val apiKey = settings.googleApiKey.trim()
         if (apiKey.isEmpty()) {
             NovaStateHolder.setConnection(false, "Add your Google API key in Settings")
+            leaveCommunicationAudioMode()
+            onSessionStateChanged?.invoke(false)
             return
         }
 
         NovaStateHolder.clearCaptions()
         NovaStateHolder.setOrbState(OrbState.THINKING)
-        NovaStateHolder.setConnection(false, "Connecting...")
+        NovaStateHolder.setConnection(false, if (isReconnect) "Reconnecting..." else "Connecting...")
         running = true
         setupComplete = false
 
@@ -116,8 +155,7 @@ class GeminiLiveEngine(context: Context) {
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     reconnectAttempts = 0
-                    // Strictly lock voice to Leda matching desktop Nova.
-                    val setupPayload = buildSetupPayload(settings, liveModel)
+                    val setupPayload = buildSetupPayload(settings, liveModel, isReconnect)
                     webSocket.send(setupPayload.toString())
                 }
 
@@ -132,6 +170,7 @@ class GeminiLiveEngine(context: Context) {
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     if (!running || userStopped) return
+                    flushPendingTurnBuffers()
                     val saved = lastSettings
                     if (saved != null && reconnectAttempts < 2) {
                         reconnectAttempts++
@@ -141,7 +180,7 @@ class GeminiLiveEngine(context: Context) {
                         thread(name = "nova-reconnect", isDaemon = true) {
                             Thread.sleep(1500)
                             if (!userStopped) {
-                                connectInternal(saved, lastLiveModel)
+                                connectInternal(saved, lastLiveModel, isReconnect = true)
                             }
                         }
                     } else {
@@ -159,13 +198,16 @@ class GeminiLiveEngine(context: Context) {
         )
     }
 
-    fun stop(resetUserFlag: Boolean = true) {
+    fun stop(resetUserFlag: Boolean = true, notifyCallback: Boolean = true) {
         if (resetUserFlag) userStopped = true
+        flushPendingTurnBuffers()
         running = false
         setupComplete = false
         speaking = false
+        playbackEndAtMs = 0L
         stopMic()
         stopAudioTrack()
+        leaveCommunicationAudioMode()
         try {
             webSocket?.close(1000, "User stopped")
         } catch (_: Exception) {
@@ -174,11 +216,16 @@ class GeminiLiveEngine(context: Context) {
         NovaStateHolder.setMicEnabled(false)
         NovaStateHolder.setConnection(false, "Tap orb to talk")
         NovaStateHolder.setOrbState(OrbState.IDLE)
+        if (notifyCallback) onSessionStateChanged?.invoke(false)
     }
 
     fun sendText(text: String) {
         val clean = text.trim()
         if (clean.isEmpty() || !setupComplete) return
+        userSpokeSinceLastTurn = true
+        consecutiveAutoTurns = 0
+        observeUserTurnIntelligence(clean)
+        activeThreadId?.let { NovaHistoryStore.appendMessage(it, "user", clean, sourceFallback = "voice") }
         val msg = JSONObject().put(
             "realtimeInput",
             JSONObject().put("text", clean),
@@ -189,8 +236,9 @@ class GeminiLiveEngine(context: Context) {
     private fun buildSetupPayload(
         settings: NovaAppSettings,
         model: String,
+        isReconnect: Boolean,
     ): JSONObject {
-        val fullPrompt = NovaSystemPrompt.buildForSession(settings)
+        val fullPrompt = NovaSystemPrompt.buildForSession(settings, isReconnect = isReconnect)
         val modelPath = if (model.startsWith("models/")) model else "models/$model"
 
         return JSONObject().put(
@@ -211,6 +259,18 @@ class GeminiLiveEngine(context: Context) {
                                 ),
                             ),
                         ),
+                )
+                .put(
+                    "realtimeInputConfig",
+                    JSONObject().put(
+                        "automaticActivityDetection",
+                        JSONObject()
+                            .put("disabled", false)
+                            .put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
+                            .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                            .put("prefixPaddingMs", 120)
+                            .put("silenceDurationMs", 700),
+                    ),
                 )
                 .put("inputAudioTranscription", JSONObject())
                 .put("outputAudioTranscription", JSONObject())
@@ -239,6 +299,8 @@ class GeminiLiveEngine(context: Context) {
 
         if (json.has("setupComplete")) {
             setupComplete = true
+            speaking = false
+            playbackEndAtMs = 0L
             NovaStateHolder.setConnection(true, "Listening...")
             NovaStateHolder.setMicEnabled(true)
             NovaStateHolder.setOrbState(OrbState.LISTENING)
@@ -255,30 +317,47 @@ class GeminiLiveEngine(context: Context) {
 
         if (sc.optBoolean("interrupted", false)) {
             speaking = false
+            playbackEndAtMs = 0L
             flushAudioTrack()
+            flushPendingTurnBuffers()
             NovaStateHolder.setOrbState(OrbState.LISTENING)
         }
 
         sc.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { chunk ->
-            userCaptionBuf.append(chunk)
-            NovaStateHolder.setUserTranscript(userCaptionBuf.toString().trim())
+            synchronized(bufLock) {
+                appendIncremental(userCaptionBuf, chunk)
+                val liveUser = userCaptionBuf.toString().trim()
+                if (!looksLikeOwnEcho(liveUser)) {
+                    userSpokeSinceLastTurn = true
+                    consecutiveAutoTurns = 0
+                    NovaStateHolder.setUserTranscript(liveUser)
+                }
+            }
         }
 
         sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { chunk ->
-            assistantCaptionBuf.append(chunk)
-            NovaStateHolder.setTranscript(NovaSystemPrompt.sanitizeSpokenText(assistantCaptionBuf.toString()))
+            synchronized(bufLock) {
+                appendIncremental(assistantCaptionBuf, chunk)
+                val cleaned = NovaSystemPrompt.sanitizeSpokenText(assistantCaptionBuf.toString())
+                NovaStateHolder.setTranscript(cleaned)
+            }
         }
 
         val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
         if (parts != null) {
+            val shouldDropLoop = !userSpokeSinceLastTurn && consecutiveAutoTurns >= 1
             for (i in 0 until parts.length()) {
                 val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
                 val mime = inline.optString("mimeType")
                 val b64 = inline.optString("data")
                 if (mime.contains("audio/pcm") && b64.isNotEmpty()) {
+                    if (shouldDropLoop) continue
                     val pcm = Base64.decode(b64, Base64.DEFAULT)
                     speaking = true
-                    lastAudioPlayedAtMs = System.currentTimeMillis()
+                    val now = System.currentTimeMillis()
+                    // 24 kHz PCM16 mono = 48 bytes per millisecond.
+                    val chunkDurationMs = (pcm.size / 48L).coerceAtLeast(10L)
+                    playbackEndAtMs = maxOf(playbackEndAtMs, now) + chunkDurationMs
                     NovaStateHolder.setOrbState(OrbState.LISTENING)
                     NovaStateHolder.setAudioLevel(computeRms(pcm) * 3.4f)
                     playPcm24k(pcm)
@@ -288,14 +367,82 @@ class GeminiLiveEngine(context: Context) {
 
         if (sc.optBoolean("turnComplete", false)) {
             speaking = false
-            userCaptionBuf.clear()
-            assistantCaptionBuf.clear()
-            NovaStateHolder.setAudioLevel(0.06f)
+            if (!userSpokeSinceLastTurn) {
+                consecutiveAutoTurns++
+            } else {
+                consecutiveAutoTurns = 0
+            }
+            userSpokeSinceLastTurn = false
+            flushPendingTurnBuffers()
+            NovaStateHolder.setAudioLevel(0.05f)
             if (running) {
                 NovaStateHolder.setOrbState(OrbState.LISTENING)
             }
         }
     }
+
+    private fun flushPendingTurnBuffers() {
+        val (userText, assistantText) = synchronized(bufLock) {
+            val u = userCaptionBuf.toString().trim()
+            val a = NovaSystemPrompt.sanitizeSpokenText(assistantCaptionBuf.toString()).trim()
+            userCaptionBuf.clear()
+            assistantCaptionBuf.clear()
+            u to a
+        }
+
+        val tid = activeThreadId ?: return
+        if (userText.length >= 2 && !looksLikeOwnEcho(userText)) {
+            observeUserTurnIntelligence(userText)
+            NovaHistoryStore.appendMessage(tid, "user", userText, sourceFallback = "voice")
+        }
+
+        val normA = normalizeWords(assistantText)
+        if (assistantText.length >= 2 && normA != lastAssistantSpokenNorm) {
+            lastAssistantSpokenNorm = normA
+            lastAssistantSpokenRaw = assistantText
+            NovaHistoryStore.appendMessage(tid, "assistant", assistantText, meta = "Leda", sourceFallback = "voice")
+        }
+    }
+
+    private fun observeUserTurnIntelligence(text: String) {
+        val settings = lastSettings ?: return
+        val emo = EmotionEngine.analyzeUserUtterance(text)
+        HumanPresence.observeUserMessage(text, settings.language, emo.mood)
+        RoastManager.observeUserMessage(text)
+        NightModeManager.parseCommand(text)?.let { cmd ->
+            NightModeManager.applyCommand(cmd, settings.nightModeAuto)
+        }
+    }
+
+    private fun appendIncremental(buf: StringBuilder, chunk: String) {
+        val cur = buf.toString()
+        if (chunk == cur || cur.endsWith(chunk)) return
+        // Avoid duplicating a cumulative transcript frame if the API sends the full sentence so far.
+        if (cur.isNotEmpty() && chunk.startsWith(cur)) {
+            buf.clear()
+            buf.append(chunk)
+        } else {
+            buf.append(chunk)
+        }
+    }
+
+    /** Detects acoustic echo when speaker audio leaks back into inputTranscription. */
+    private fun looksLikeOwnEcho(userCandidate: String): Boolean {
+        val uNorm = normalizeWords(userCandidate)
+        val aNorm = lastAssistantSpokenNorm
+        if (uNorm.isEmpty() || aNorm.isEmpty()) return false
+        val inRecentWindow = speaking || System.currentTimeMillis() < playbackEndAtMs + 2500L
+        if (!inRecentWindow) return false
+        if (uNorm == aNorm || (uNorm.length >= 12 && aNorm.contains(uNorm))) return true
+        val uTokens = uNorm.split(' ').filter { it.length >= 2 }.toSet()
+        val aTokens = aNorm.split(' ').filter { it.length >= 2 }.toSet()
+        if (uTokens.size < 3 || aTokens.isEmpty()) return false
+        val overlap = uTokens.count { it in aTokens }.toFloat() / uTokens.size.toFloat()
+        return overlap >= 0.72f
+    }
+
+    private fun normalizeWords(s: String): String =
+        s.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
 
     private fun handleToolCalls(toolCall: JSONObject) {
         val calls = toolCall.optJSONArray("functionCalls") ?: return
@@ -319,7 +466,6 @@ class GeminiLiveEngine(context: Context) {
                     ),
                 )
 
-                // Strip base64 screenshot payload before sending back as text if huge; send image frame too.
                 val resultObj = res.optJSONObject("result") ?: JSONObject()
                 val imgB64 = resultObj.optString("image_base64")
                 if (imgB64.isNotEmpty()) {
@@ -358,6 +504,42 @@ class GeminiLiveEngine(context: Context) {
         webSocket?.send(payload.toString())
     }
 
+    private fun enterCommunicationAudioMode() {
+        try {
+            if (!audioModeActive) {
+                prevAudioMode = audioManager.mode
+                audioModeActive = true
+            }
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun leaveCommunicationAudioMode() {
+        try {
+            if (audioModeActive) {
+                audioManager.mode = prevAudioMode
+                audioModeActive = false
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hasHeadsetOrBtOutput(): Boolean {
+        return try {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { d ->
+                d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    d.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    d.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun startMicCapture() {
         stopMic()
@@ -379,7 +561,7 @@ class GeminiLiveEngine(context: Context) {
                 AudioFormat.ENCODING_PCM_16BIT,
                 maxOf(minBuf * 2, 6400),
             )
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             NovaStateHolder.setConnection(false, "Mic permission needed")
             return
         }
@@ -401,19 +583,42 @@ class GeminiLiveEngine(context: Context) {
 
         thread(name = "nova-gemini-mic", isDaemon = true) {
             val buf = ByteArray(3200) // 100ms chunks
+            var bargeFrames = 0
             while (running && setupComplete) {
                 val read = rec.read(buf, 0, buf.size)
                 if (read > 0) {
                     val chunk = buf.copyOf(read)
                     val rms = computeRms(chunk)
-                    // Echo guard: while Nova speaks (+ 380ms tail), only forward strong real barge-in speech.
-                    val inEchoWindow = speaking || (System.currentTimeMillis() - lastAudioPlayedAtMs) < 380L
-                    if (inEchoWindow && rms < 0.065f) {
-                        continue
-                    }
-                    if (!speaking) {
+                    val now = System.currentTimeMillis()
+                    val onHeadset = hasHeadsetOrBtOutput()
+
+                    // Strict echo guard: cover full AudioTrack queued duration + speaker acoustic tail.
+                    val inEchoWindow = speaking || now < playbackEndAtMs + (if (onHeadset) 180L else 550L)
+                    if (inEchoWindow) {
+                        val bargeThreshold = if (onHeadset) 0.055f else 0.16f
+                        if (rms >= bargeThreshold) {
+                            bargeFrames++
+                        } else {
+                            bargeFrames = 0
+                        }
+                        if (bargeFrames < 2) {
+                            continue
+                        }
+                        // Real sustained human barge-in detected — flush Nova's playback immediately.
+                        speaking = false
+                        playbackEndAtMs = 0L
+                        flushAudioTrack()
+                        userSpokeSinceLastTurn = true
+                        consecutiveAutoTurns = 0
+                    } else {
+                        bargeFrames = 0
+                        if (rms >= 0.025f) {
+                            userSpokeSinceLastTurn = true
+                            consecutiveAutoTurns = 0
+                        }
                         NovaStateHolder.setAudioLevel(rms * 4.2f)
                     }
+
                     val payload = JSONObject().put(
                         "realtimeInput",
                         JSONObject().put(
@@ -459,7 +664,8 @@ class GeminiLiveEngine(context: Context) {
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    // USAGE_VOICE_COMMUNICATION links playback directly into Android's hardware AEC reference.
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
@@ -470,7 +676,7 @@ class GeminiLiveEngine(context: Context) {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build(),
             )
-            .setBufferSizeInBytes(maxOf(minBuf * 3, 24000))
+            .setBufferSizeInBytes(maxOf(minBuf * 2, 16000))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         track.play()
@@ -536,6 +742,9 @@ class GeminiLiveEngine(context: Context) {
         put(decl("set_clipboard", "Copy text to Android clipboard.", obj("text" to str("Text to copy")), listOf("text")))
         put(decl("share_text", "Open Android share sheet for text.", obj("text" to str("Text to share")), listOf("text")))
         put(decl("get_battery", "Get phone battery percentage and charging status."))
+        put(decl("get_device_status", "Get battery, volume, network, night mode, reminders, and memory count."))
+        put(decl("open_settings_panel", "Open Android settings screen: wifi, bluetooth, display, sound, battery, accessibility, notifications, apps.", obj("panel" to str("Settings panel name")), listOf("panel")))
+        put(decl("create_calendar_event", "Open Calendar app to save an event.", obj("title" to str("Event title"), "description" to str("Notes"), "location" to str("Location")), listOf("title")))
         put(decl("set_volume", "Set media volume (0-100).", obj("percent" to intParam("Volume 0-100")), listOf("percent")))
         put(decl("toggle_flashlight", "Turn flashlight ON or OFF.", obj("on" to boolParam("true for ON, false for OFF"))))
         put(decl("open_camera", "Open the rear or front camera app.", obj("front" to boolParam("true for selfie camera"))))
@@ -543,6 +752,23 @@ class GeminiLiveEngine(context: Context) {
         put(decl("set_timer", "Start a countdown timer.", obj("seconds" to intParam("Duration in seconds"), "message" to str("Label")), listOf("seconds")))
         put(decl("get_notifications", "Read active phone notifications.", obj("limit" to intParam("Max items"))))
         put(decl("reply_notification", "Reply to a notification key using RemoteInput.", obj("key" to str("Notification key"), "reply_text" to str("Message text")), listOf("key", "reply_text")))
+        put(decl("get_weather", "Get live weather for any city (defaults to user's home city).", obj("city" to str("City name"))))
+        put(decl("search_web", "Search the live web for facts, answers, or info.", obj("query" to str("Search query")), listOf("query")))
+        put(decl("get_top_news", "Get top India news headlines or news on a topic.", obj("topic" to str("Optional topic"), "limit" to intParam("Max headlines"))))
+        put(decl("get_live_cricket", "Get live cricket match scores.", obj("limit" to intParam("Max matches"))))
+        put(decl("search_shopping", "Open shopping search on Amazon.in, Flipkart, AJIO, or Myntra.", obj("query" to str("Product query"), "store" to str("amazon, flipkart, ajio, or myntra")), listOf("query")))
+        put(decl("get_datetime", "Get current local date, day of week, and time."))
+        put(decl("morning_brief", "Full daily briefing: date, weather, top 3 news, battery, and open reminders."))
+        put(decl("remember_fact", "Save an important personal fact or preference about the user.", obj("fact" to str("Fact to remember")), listOf("fact")))
+        put(decl("recall_memories", "List saved facts about the user."))
+        put(decl("forget_memory", "Remove a saved memory matching a keyword.", obj("query" to str("Keyword")), listOf("query")))
+        put(decl("add_reminder", "Save a reminder in Nova.", obj("text" to str("Reminder text"), "time" to str("Optional time label")), listOf("text")))
+        put(decl("list_reminders", "List open reminders.", obj("include_done" to boolParam("Include completed reminders"))))
+        put(decl("complete_reminder", "Mark a reminder done by keyword.", obj("query" to str("Keyword or ID")), listOf("query")))
+        put(decl("set_night_mode", "Control Night Mode: on, off, auto, or status.", obj("mode" to str("on, off, auto, or status")), listOf("mode")))
+        put(decl("manage_roast_friend", "Manage friend roast profiles: profile, opt_out, opt_in, log_roast, add_moment.", obj("action" to str("Action"), "friend" to str("Friend name"), "note" to str("Optional roast angle or moment")), listOf("action", "friend")))
+        put(decl("get_day_recap", "Get a gentle summary of today's mood, chats, and reminders."))
+        put(decl("set_speaking_pace", "Change Nova's speaking pace: slow, natural, or brisk.", obj("pace" to str("slow, natural, or brisk")), listOf("pace")))
         put(decl("get_ui_tree", "Inspect the current screen's interactive UI nodes."))
         put(decl("capture_screen", "Capture a 720p screenshot of the current screen for visual understanding."))
         put(decl("analyze_screen", "Capture and analyze the current screen using Vision AI.", obj("prompt" to str("Question about the screen"))))

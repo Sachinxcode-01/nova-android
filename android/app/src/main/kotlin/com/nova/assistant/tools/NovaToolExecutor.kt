@@ -3,12 +3,20 @@ package com.nova.assistant.tools
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.Settings
 import com.nova.assistant.actions.AndroidActionsController
 import com.nova.assistant.ai.NovaAiClient
 import com.nova.assistant.camera.CameraControlHelper
 import com.nova.assistant.data.NovaConfigStore
+import com.nova.assistant.data.NovaHistoryStore
+import com.nova.assistant.intelligence.HumanPresence
+import com.nova.assistant.intelligence.NightModeManager
+import com.nova.assistant.intelligence.RoastManager
 import com.nova.assistant.launcher.AppLauncher
 import com.nova.assistant.safety.SafetyGuardrail
 import com.nova.assistant.service.NovaAccessibilityService
@@ -139,6 +147,75 @@ class NovaToolExecutor(private val context: Context) {
                 "deny_action" -> {
                     SafetyGuardrail.deny()
                     JSONObject().put("ok", true).put("decision", "denied")
+                }
+                "get_weather" -> {
+                    val city = args.optString("city").ifBlank { configStore.settings.value.homeCity }
+                    WebIntelligenceTools.getWeather(city)
+                }
+                "search_web" -> WebIntelligenceTools.searchWeb(args.optString("query"))
+                "get_top_news" -> WebIntelligenceTools.getTopNews(args.optString("topic"), args.optInt("limit", 5))
+                "get_live_cricket" -> WebIntelligenceTools.getLiveCricket(args.optInt("limit", 5))
+                "search_shopping" -> {
+                    val q = args.optString("query")
+                    val store = args.optString("store", "amazon")
+                    val url = WebIntelligenceTools.buildShoppingUrl(q, store)
+                    val (ok, msg) = appLauncher.deepLink(url)
+                    JSONObject().put("ok", ok).put("message", msg).put("url", url)
+                }
+                "get_datetime" -> WebIntelligenceTools.getDateTime()
+                "get_device_status" -> getDeviceStatus()
+                "open_settings_panel" -> openSettingsPanel(args.optString("panel"))
+                "create_calendar_event" -> createCalendarEvent(
+                    title = args.optString("title"),
+                    description = args.optString("description"),
+                    location = args.optString("location"),
+                )
+                "morning_brief" -> buildMorningBrief()
+                "remember_fact" -> {
+                    val (ok, msg) = NovaHistoryStore.rememberFact(args.optString("fact"))
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "recall_memories" -> {
+                    val arr = JSONArray()
+                    NovaHistoryStore.listFacts(15).forEach { arr.put(it.text) }
+                    JSONObject().put("ok", true).put("facts", arr)
+                }
+                "forget_memory" -> {
+                    val ok = NovaHistoryStore.forgetFact(args.optString("query"))
+                    JSONObject().put("ok", ok).put("message", if (ok) "Forgotten." else "No matching memory found.")
+                }
+                "add_reminder" -> {
+                    val item = NovaHistoryStore.addReminder(args.optString("text"), args.optString("time"))
+                    JSONObject().put("ok", true).put("id", item.id).put("text", item.text).put("time", item.timeLabel)
+                }
+                "list_reminders" -> {
+                    val arr = JSONArray()
+                    NovaHistoryStore.listReminders(args.optBoolean("include_done", false)).forEach { r ->
+                        arr.put(JSONObject().put("id", r.id).put("text", r.text).put("time", r.timeLabel).put("done", r.done))
+                    }
+                    JSONObject().put("ok", true).put("reminders", arr)
+                }
+                "complete_reminder" -> {
+                    val ok = NovaHistoryStore.markReminderDone(args.optString("query"))
+                    JSONObject().put("ok", ok).put("message", if (ok) "Reminder marked done." else "No open reminder matched.")
+                }
+                "set_night_mode" -> {
+                    val mode = args.optString("mode", "status")
+                    val msg = NightModeManager.applyCommand(mode, configStore.settings.value.nightModeAuto)
+                    JSONObject().put("ok", true).put("message", msg)
+                }
+                "manage_roast_friend" -> manageRoastFriend(args)
+                "get_day_recap" -> JSONObject().put("ok", true).put("recap", HumanPresence.buildDayRecap())
+                "set_speaking_pace" -> {
+                    val pace = args.optString("pace", "slow").lowercase().let {
+                        when (it) {
+                            "fast", "brisk", "quick", "tez" -> "brisk"
+                            "normal", "natural", "medium" -> "natural"
+                            else -> "slow"
+                        }
+                    }
+                    configStore.update { it.copy(speakingPace = pace) }
+                    JSONObject().put("ok", true).put("speaking_pace", pace)
                 }
                 else -> JSONObject()
                     .put("ok", false)
@@ -403,5 +480,108 @@ class NovaToolExecutor(private val context: Context) {
         val svc = NovaAccessibilityService.instance
             ?: return JSONObject().put("ok", false).put("error", "Accessibility Service not enabled")
         return JSONObject().put("ok", svc.runGlobalAction(action)).put("action", action)
+    }
+
+    private fun getDeviceStatus(): JSONObject {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val volPct = am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / maxV
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val net = when {
+            caps == null -> "offline"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile_data"
+            else -> "connected"
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("battery_percent", pct)
+            .put("charging", bm.isCharging)
+            .put("volume_percent", volPct)
+            .put("network", net)
+            .put("night_mode_active", NightModeManager.isActive(configStore.settings.value.nightModeAuto))
+            .put("open_reminders", NovaHistoryStore.listReminders(false).size)
+            .put("saved_facts", NovaHistoryStore.listFacts(40).size)
+    }
+
+    private fun openSettingsPanel(panel: String): JSONObject {
+        val action = when (panel.trim().lowercase()) {
+            "wifi", "wi-fi" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth", "bt" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "display", "brightness" -> Settings.ACTION_DISPLAY_SETTINGS
+            "sound", "volume" -> Settings.ACTION_SOUND_SETTINGS
+            "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "notification", "notifications" -> Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+            "apps" -> Settings.ACTION_APPLICATION_SETTINGS
+            else -> Settings.ACTION_SETTINGS
+        }
+        return try {
+            context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            JSONObject().put("ok", true).put("panel", panel.ifBlank { "settings" })
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Could not open settings")
+        }
+    }
+
+    private fun createCalendarEvent(title: String, description: String, location: String): JSONObject {
+        val cleanTitle = title.trim().ifEmpty { "Nova Event" }
+        return try {
+            val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI).apply {
+                putExtra(CalendarContract.Events.TITLE, cleanTitle)
+                if (description.isNotBlank()) putExtra(CalendarContract.Events.DESCRIPTION, description)
+                if (location.isNotBlank()) putExtra(CalendarContract.Events.EVENT_LOCATION, location)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            JSONObject().put("ok", true).put("message", "Opened calendar to save '$cleanTitle'")
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Calendar intent failed")
+        }
+    }
+
+    private suspend fun buildMorningBrief(): JSONObject {
+        val city = configStore.settings.value.homeCity
+        val dt = WebIntelligenceTools.getDateTime()
+        val wx = WebIntelligenceTools.getWeather(city)
+        val news = WebIntelligenceTools.getTopNews(limit = 3)
+        val status = getDeviceStatus()
+        val openRem = JSONArray()
+        NovaHistoryStore.listReminders(false).take(5).forEach { openRem.put(it.text) }
+        return JSONObject()
+            .put("ok", true)
+            .put("datetime", dt)
+            .put("weather", wx)
+            .put("top_news", news.optJSONArray("headlines") ?: JSONArray())
+            .put("battery_percent", status.optInt("battery_percent"))
+            .put("open_reminders", openRem)
+    }
+
+    private fun manageRoastFriend(args: JSONObject): JSONObject {
+        val action = args.optString("action", "profile").lowercase()
+        val friend = args.optString("friend", "friend").trim().ifEmpty { "friend" }
+        val note = args.optString("note")
+        return when (action) {
+            "opt_out", "stop" -> {
+                NovaHistoryStore.setRoastOptOut(friend, true)
+                JSONObject().put("ok", true).put("message", "$friend opted out of roasting.")
+            }
+            "opt_in", "allow" -> {
+                NovaHistoryStore.setRoastOptOut(friend, false)
+                JSONObject().put("ok", true).put("message", "$friend can be playfully roasted again.")
+            }
+            "log_roast" -> {
+                NovaHistoryStore.logRoastAngle(friend, note)
+                JSONObject().put("ok", true).put("message", "Logged roast angle to avoid repeating it.")
+            }
+            "add_moment" -> {
+                NovaHistoryStore.addRoastMoment(friend, note)
+                JSONObject().put("ok", true).put("message", "Saved funny moment for $friend.")
+            }
+            else -> JSONObject().put("ok", true).put("guidance", RoastManager.formatGuidanceFor(friend))
+        }
     }
 }
