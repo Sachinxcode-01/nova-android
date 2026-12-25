@@ -218,8 +218,8 @@ private fun AboutContent(
     DocSection(
         "Nova AI for Android",
         "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})\n" +
-            "Built by Sachin (@Sachinxcode-01)\n" +
-            "Standalone real-time voice, vision, and Android automation assistant powered by Gemini Live and Jetpack Compose.",
+            "Developer & Owner: Sachin K (@Sachinxcode-01)\n" +
+            "Standalone real-time voice, vision, and Android automation assistant powered by Gemini Live (Leda voice) and Jetpack Compose.",
     )
     ShadcnCard(contentPadding = PaddingValues(14.dp)) {
         Text("Source & Support", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)

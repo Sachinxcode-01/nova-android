@@ -42,7 +42,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.CenterFocusWeak
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -111,7 +110,6 @@ import com.nova.assistant.ui.shadcn.ShadcnSegmentedTabs
 import com.nova.assistant.ui.shadcn.ShadcnStatTile
 import com.nova.assistant.ui.shadcn.ShadcnToggleRow
 import com.nova.assistant.ui.theme.ShadcnTokens
-import com.nova.assistant.ui.vision.VisionScreen
 import com.nova.assistant.voice.GeminiLiveEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -131,7 +129,6 @@ private data class NavTab(
 private val kNavTabs = listOf(
     NavTab("Voice", Icons.Outlined.GraphicEq),
     NavTab("Nova AI", Icons.Outlined.AutoAwesome),
-    NavTab("Vision", Icons.Outlined.CenterFocusWeak),
     NavTab("Settings", Icons.Outlined.Settings),
 )
 
@@ -190,7 +187,7 @@ fun MainScreen(
                         settings = settings,
                         accent = accent,
                         geminiLiveEngine = geminiLiveEngine,
-                        onOpenSettings = { selectedTab = 3 },
+                        onOpenSettings = { selectedTab = 2 },
                         onOpenPermissions = onOpenPermissions,
                     )
                     1 -> NovaAiChatTab(
@@ -198,11 +195,6 @@ fun MainScreen(
                         accent = accent,
                         aiClient = aiClient,
                         entries = chatEntries,
-                    )
-                    2 -> VisionScreen(
-                        settings = settings,
-                        accent = accent,
-                        aiClient = aiClient,
                     )
                     else -> SettingsTab(
                         configStore = configStore,
@@ -323,7 +315,6 @@ private fun CleanVoiceHomeTab(
             geminiLiveEngine.start(
                 settings = settings,
                 liveModel = settings.liveModel,
-                voiceName = settings.voiceName,
             )
         }
     }
@@ -478,10 +469,13 @@ private fun NovaAiChatTab(
     fun submit(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty() || busy) return
+        val history = entries
+            .filter { it.meta != "Error" }
+            .map { (if (it.isUser) "user" else "assistant") to it.rawText }
         entries.add(ChatEntry("u_${System.currentTimeMillis()}", true, clean))
         busy = true
         scope.launch {
-            aiClient.send(clean, settings).fold(
+            aiClient.send(clean, settings, history = history).fold(
                 onSuccess = { reply ->
                     entries.add(
                         ChatEntry(
@@ -738,6 +732,21 @@ private fun SettingsTab(
                         ShadcnInput(assistantName, { assistantName = it }, label = "Assistant Name", placeholder = "Nova AI")
                         ShadcnInput(ownerName, { ownerName = it }, label = "Your Name", placeholder = "Boss")
                         ShadcnInput(city, { city = it }, label = "Home City", placeholder = "Pune")
+                        Text("Default Language", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        val langs = listOf("hinglish" to "Hinglish", "kn" to "Kannada", "hi" to "Hindi", "en-IN" to "English")
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            langs.forEach { (code, label) ->
+                                ShadcnButton(
+                                    text = label,
+                                    variant = if (settings.language == code) ShadcnButtonVariant.Primary else ShadcnButtonVariant.Outline,
+                                    heightDp = 34,
+                                    onClick = { configStore.update { it.copy(language = code) } },
+                                )
+                            }
+                        }
                         ShadcnToggleRow(
                             title = "Night Mode (22:00–00:00)",
                             description = "Calmer, softer responses late at night.",
@@ -790,20 +799,12 @@ private fun SettingsTab(
 
                 ShadcnCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ShadcnSectionHeader(title = "Voice & Live Model", showDivider = true)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            listOf("Leda", "Aoede", "Kore", "Puck", "Charon", "Fenrir").forEach { v ->
-                                ShadcnButton(
-                                    text = v,
-                                    variant = if (settings.voiceName == v) ShadcnButtonVariant.Primary else ShadcnButtonVariant.Outline,
-                                    heightDp = 34,
-                                    onClick = { configStore.update { it.copy(voiceName = v) } },
-                                )
-                            }
-                        }
+                        ShadcnSectionHeader(
+                            title = "Voice & Live Model",
+                            description = "Locked to LiveKit Leda voice for consistent natural human delivery.",
+                            showDivider = true,
+                        )
+                        ShadcnBadge(text = "Voice: Leda • Locked", tone = ShadcnTokens.Success, filled = true)
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),

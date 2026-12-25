@@ -49,9 +49,9 @@ val kNovaThemes = listOf(
 
 data class NovaAppSettings(
     val assistantName: String = BuildConfig.DEFAULT_ASSISTANT_NAME,
-    val ownerName: String = BuildConfig.DEFAULT_OWNER_NAME,
+    val ownerName: String = "Sachin K",
     val homeCity: String = BuildConfig.DEFAULT_HOME_CITY,
-    val language: String = "en-IN",
+    val language: String = "hinglish",
     val orbEdition: OrbEdition = OrbEdition.NEURAL,
     val themeId: String = "arc",
     val preferredProvider: String = "gemini", // gemini | openrouter | groq
@@ -105,7 +105,7 @@ class NovaConfigStore(context: Context) {
             ?: BuildConfig.DEFAULT_OWNER_NAME,
         homeCity = prefs.getString("homeCity", BuildConfig.DEFAULT_HOME_CITY)
             ?: BuildConfig.DEFAULT_HOME_CITY,
-        language = prefs.getString("language", "en-IN") ?: "en-IN",
+        language = prefs.getString("language", "hinglish") ?: "hinglish",
         orbEdition = OrbEdition.fromId(prefs.getString("orbEdition", OrbEdition.NEURAL.id)),
         themeId = prefs.getString("themeId", "arc") ?: "arc",
         preferredProvider = prefs.getString("preferredProvider", "gemini") ?: "gemini",
@@ -113,7 +113,7 @@ class NovaConfigStore(context: Context) {
             .let { if (it.startsWith("gemini-2.") || it == "gemini-3.6-flash") "gemini-3.1-flash-lite" else it },
         liveModel = (prefs.getString("liveModel", "gemini-3.8-live") ?: "gemini-3.8-live")
             .let { if (it.startsWith("gemini-2.5-")) "gemini-3.8-live" else it },
-        voiceName = prefs.getString("voiceName", "Leda") ?: "Leda",
+        voiceName = "Leda",
         openRouterModel = prefs.getString("openRouterModel", "google/gemini-2.5-flash")
             ?: "google/gemini-2.5-flash",
         groqModel = prefs.getString("groqModel", "llama-3.3-70b-versatile")
@@ -140,7 +140,7 @@ class NovaConfigStore(context: Context) {
             .putString("preferredProvider", s.preferredProvider)
             .putString("geminiModel", s.geminiModel)
             .putString("liveModel", s.liveModel)
-            .putString("voiceName", s.voiceName)
+            .putString("voiceName", "Leda")
             .putString("openRouterModel", s.openRouterModel)
             .putString("groqModel", s.groqModel)
             .putBoolean("nightModeAuto", s.nightModeAuto)

@@ -1,5 +1,6 @@
 package com.nova.assistant.ai
 
+import com.nova.assistant.core.NovaSystemPrompt
 import com.nova.assistant.data.NovaAppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,9 +23,9 @@ data class AiReplyResult(
  */
 class NovaAiClient {
     private fun systemPrompt(settings: NovaAppSettings): String = """
-You are ${settings.assistantName}, a modern, sharp Android AI assistant talking with ${settings.ownerName} (city: ${settings.homeCity}, language: ${settings.language}).
-Keep answers crisp, helpful, and conversational.
-When a visual card, checklist, metrics, or quick actions would help, append ONE fenced block using ```openui with a compact JSON object following this LibrarySpec:
+${NovaSystemPrompt.buildForSession(settings)}
+
+When a visual card, checklist, metrics, or quick actions genuinely helps clarity, you may append ONE fenced block using ```openui with a compact JSON object:
 ```openui
 {
   "title": "Short card title",
@@ -37,7 +38,7 @@ When a visual card, checklist, metrics, or quick actions would help, append ONE 
   ]
 }
 ```
-Only emit the ```openui block when structured UI genuinely adds clarity.
+Do not force a card on casual human chat.
 """.trimIndent()
 
     suspend fun send(
@@ -45,6 +46,7 @@ Only emit the ```openui block when structured UI genuinely adds clarity.
         settings: NovaAppSettings,
         imageBase64: String? = null,
         imageMime: String = "image/jpeg",
+        history: List<Pair<String, String>> = emptyList(),
     ): Result<AiReplyResult> = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val hasImage = !imageBase64.isNullOrBlank()
@@ -100,7 +102,7 @@ Only emit the ```openui block when structured UI genuinely adds clarity.
         for (provider in ordered) {
             try {
                 val (reply, label) = when (provider) {
-                    "gemini" -> callGemini(prompt, settings, imageBase64, imageMime)
+                    "gemini" -> callGemini(prompt, settings, imageBase64, imageMime, history)
                     "openrouter" -> callOpenAiCompat(
                         endpoint = "https://openrouter.ai/api/v1/chat/completions",
                         apiKey = settings.openRouterApiKey,
@@ -109,6 +111,7 @@ Only emit the ```openui block when structured UI genuinely adds clarity.
                         s = settings,
                         imageBase64 = imageBase64,
                         imageMime = imageMime,
+                        history = history,
                     ) to "openrouter"
                     "groq" -> callOpenAiCompat(
                         endpoint = "https://api.groq.com/openai/v1/chat/completions",
@@ -116,6 +119,7 @@ Only emit the ```openui block when structured UI genuinely adds clarity.
                         model = settings.groqModel,
                         prompt = prompt,
                         s = settings,
+                        history = history,
                     ) to "groq"
                     else -> error("Unknown provider")
                 }
@@ -151,7 +155,17 @@ Only emit the ```openui block when structured UI genuinely adds clarity.
         s: NovaAppSettings,
         imageBase64: String? = null,
         imageMime: String = "image/jpeg",
+        history: List<Pair<String, String>> = emptyList(),
     ): Pair<String, String> {
+        val contents = JSONArray()
+        for ((role, text) in history.takeLast(14)) {
+            if (text.isBlank()) continue
+            contents.put(
+                JSONObject()
+                    .put("role", if (role == "assistant") "model" else "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", text))),
+            )
+        }
         val partsArray = JSONArray().put(JSONObject().put("text", prompt))
         if (!imageBase64.isNullOrBlank()) {
             partsArray.put(
@@ -163,19 +177,17 @@ Only emit the ```openui block when structured UI genuinely adds clarity.
                 ),
             )
         }
+        contents.put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", partsArray),
+        )
         val body = JSONObject()
             .put(
                 "systemInstruction",
                 JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt(s)))),
             )
-            .put(
-                "contents",
-                JSONArray().put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("parts", partsArray),
-                ),
-            )
+            .put("contents", contents)
 
         // Verified working fast models first, with full failover on 404/429/500/503/timeout.
         val candidates = listOf(
@@ -226,6 +238,7 @@ Only emit the ```openui block when structured UI genuinely adds clarity.
         s: NovaAppSettings,
         imageBase64: String? = null,
         imageMime: String = "image/jpeg",
+        history: List<Pair<String, String>> = emptyList(),
     ): String {
         val userContent: Any = if (!imageBase64.isNullOrBlank()) {
             JSONArray()
@@ -238,14 +251,15 @@ Only emit the ```openui block when structured UI genuinely adds clarity.
         } else {
             prompt
         }
+        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt(s)))
+        for ((role, text) in history.takeLast(14)) {
+            if (text.isBlank()) continue
+            messages.put(JSONObject().put("role", if (role == "assistant") "assistant" else "user").put("content", text))
+        }
+        messages.put(JSONObject().put("role", "user").put("content", userContent))
         val body = JSONObject()
             .put("model", model)
-            .put(
-                "messages",
-                JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", systemPrompt(s)))
-                    .put(JSONObject().put("role", "user").put("content", userContent)),
-            )
+            .put("messages", messages)
         val raw = postJson(
             endpoint,
             body.toString(),

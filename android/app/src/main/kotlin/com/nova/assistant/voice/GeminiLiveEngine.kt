@@ -63,9 +63,10 @@ class GeminiLiveEngine(context: Context) {
     private var setupComplete = false
     @Volatile
     private var speaking = false
+    @Volatile
+    private var lastAudioPlayedAtMs = 0L
     private var lastSettings: NovaAppSettings? = null
     private var lastLiveModel: String = "gemini-3.8-live"
-    private var lastVoiceName: String = "Leda"
     private var reconnectAttempts = 0
 
     private var audioRecord: AudioRecord? = null
@@ -81,21 +82,18 @@ class GeminiLiveEngine(context: Context) {
     fun start(
         settings: NovaAppSettings,
         liveModel: String = "gemini-3.8-live",
-        voiceName: String = "Leda",
     ) {
         stop(resetUserFlag = false)
         userStopped = false
         lastSettings = settings
         lastLiveModel = liveModel
-        lastVoiceName = voiceName
         reconnectAttempts = 0
-        connectInternal(settings, liveModel, voiceName)
+        connectInternal(settings, liveModel)
     }
 
     private fun connectInternal(
         settings: NovaAppSettings,
         liveModel: String,
-        voiceName: String,
     ) {
         val apiKey = settings.googleApiKey.trim()
         if (apiKey.isEmpty()) {
@@ -118,7 +116,8 @@ class GeminiLiveEngine(context: Context) {
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     reconnectAttempts = 0
-                    val setupPayload = buildSetupPayload(settings, liveModel, voiceName)
+                    // Strictly lock voice to Leda matching desktop Nova.
+                    val setupPayload = buildSetupPayload(settings, liveModel)
                     webSocket.send(setupPayload.toString())
                 }
 
@@ -142,7 +141,7 @@ class GeminiLiveEngine(context: Context) {
                         thread(name = "nova-reconnect", isDaemon = true) {
                             Thread.sleep(1500)
                             if (!userStopped) {
-                                connectInternal(saved, lastLiveModel, lastVoiceName)
+                                connectInternal(saved, lastLiveModel)
                             }
                         }
                     } else {
@@ -190,17 +189,8 @@ class GeminiLiveEngine(context: Context) {
     private fun buildSetupPayload(
         settings: NovaAppSettings,
         model: String,
-        voiceName: String,
     ): JSONObject {
-        val fullPrompt = """
-            ${NovaSystemPrompt.ANDROID_AGENT_PROMPT.trim()}
-
-            Identity:
-            - Your name is ${settings.assistantName}.
-            - You are talking to ${settings.ownerName} (home city: ${settings.homeCity}, language: ${settings.language}).
-            - Keep spoken replies concise, warm, natural, and responsive.
-        """.trimIndent()
-
+        val fullPrompt = NovaSystemPrompt.buildForSession(settings)
         val modelPath = if (model.startsWith("models/")) model else "models/$model"
 
         return JSONObject().put(
@@ -217,7 +207,7 @@ class GeminiLiveEngine(context: Context) {
                                 "voiceConfig",
                                 JSONObject().put(
                                     "prebuiltVoiceConfig",
-                                    JSONObject().put("voiceName", voiceName),
+                                    JSONObject().put("voiceName", NovaSystemPrompt.LOCKED_VOICE),
                                 ),
                             ),
                         ),
@@ -276,7 +266,7 @@ class GeminiLiveEngine(context: Context) {
 
         sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { chunk ->
             assistantCaptionBuf.append(chunk)
-            NovaStateHolder.setTranscript(assistantCaptionBuf.toString().trim())
+            NovaStateHolder.setTranscript(NovaSystemPrompt.sanitizeSpokenText(assistantCaptionBuf.toString()))
         }
 
         val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
@@ -288,6 +278,7 @@ class GeminiLiveEngine(context: Context) {
                 if (mime.contains("audio/pcm") && b64.isNotEmpty()) {
                     val pcm = Base64.decode(b64, Base64.DEFAULT)
                     speaking = true
+                    lastAudioPlayedAtMs = System.currentTimeMillis()
                     NovaStateHolder.setOrbState(OrbState.LISTENING)
                     NovaStateHolder.setAudioLevel(computeRms(pcm) * 3.4f)
                     playPcm24k(pcm)
@@ -414,8 +405,14 @@ class GeminiLiveEngine(context: Context) {
                 val read = rec.read(buf, 0, buf.size)
                 if (read > 0) {
                     val chunk = buf.copyOf(read)
+                    val rms = computeRms(chunk)
+                    // Echo guard: while Nova speaks (+ 380ms tail), only forward strong real barge-in speech.
+                    val inEchoWindow = speaking || (System.currentTimeMillis() - lastAudioPlayedAtMs) < 380L
+                    if (inEchoWindow && rms < 0.065f) {
+                        continue
+                    }
                     if (!speaking) {
-                        NovaStateHolder.setAudioLevel(computeRms(chunk) * 4.2f)
+                        NovaStateHolder.setAudioLevel(rms * 4.2f)
                     }
                     val payload = JSONObject().put(
                         "realtimeInput",
