@@ -217,7 +217,7 @@ fun MainScreen(
             }
 
             // Animated shadcn/ui Sonner-style toast anchored cleanly above the bottom nav bar
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = toastMessage != null,
                 enter = slideInVertically(
                     animationSpec = tween(260),
