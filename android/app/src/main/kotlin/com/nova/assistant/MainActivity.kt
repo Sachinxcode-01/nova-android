@@ -1,5 +1,6 @@
 package com.nova.assistant
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -28,6 +29,7 @@ import com.nova.assistant.ai.NovaAiClient
 import com.nova.assistant.data.NovaConfigStore
 import com.nova.assistant.data.kNovaThemes
 import com.nova.assistant.livekit.NovaLiveKitManager
+import com.nova.assistant.notifications.NovaSmartReader
 import com.nova.assistant.permissions.PermissionChecker
 import com.nova.assistant.ui.main.MainScreen
 import com.nova.assistant.ui.onboarding.OnboardingScreen
@@ -43,15 +45,21 @@ import kotlinx.coroutines.launch
 private enum class AppRoute { SPLASH, ONBOARDING, MAIN }
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_AUTO_START_VOICE = "com.nova.assistant.AUTO_START_VOICE"
+    }
+
     private lateinit var geminiLiveEngine: GeminiLiveEngine
     private lateinit var wakeWordListener: WakeWordListener
     private lateinit var liveKitManager: NovaLiveKitManager
     private lateinit var configStore: NovaConfigStore
     private val aiClient = NovaAiClient()
+    private var pendingAutoStartVoice by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingAutoStartVoice = intent?.getBooleanExtra(EXTRA_AUTO_START_VOICE, false) == true
         configStore = NovaConfigStore(applicationContext)
         liveKitManager = NovaLiveKitManager(applicationContext)
 
@@ -93,6 +101,15 @@ class MainActivity : ComponentActivity() {
                 var permissions by remember { mutableStateOf(PermissionChecker.snapshot(this)) }
                 var route by remember { mutableStateOf(AppRoute.SPLASH) }
                 val lifecycleOwner = LocalLifecycleOwner.current
+
+                LaunchedEffect(route, pendingAutoStartVoice, permissions.microphone, settings.googleApiKey) {
+                    if (route == AppRoute.MAIN && pendingAutoStartVoice) {
+                        pendingAutoStartVoice = false
+                        if (permissions.microphone && settings.googleApiKey.isNotBlank() && !geminiLiveEngine.isRunning()) {
+                            geminiLiveEngine.start(settings = settings, liveModel = settings.liveModel)
+                        }
+                    }
+                }
 
                 // Keep "Hey Nova" wake-word listener synced with Settings toggle & permission state.
                 LaunchedEffect(route, settings.wakeWordEnabled, permissions.microphone, settings.googleApiKey) {
@@ -168,9 +185,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_AUTO_START_VOICE, false)) {
+            pendingAutoStartVoice = true
+        }
+    }
+
     override fun onDestroy() {
         wakeWordListener.stop()
         geminiLiveEngine.stop()
+        NovaSmartReader.shutdown()
         CoroutineScope(Dispatchers.IO).launch { liveKitManager.disconnect() }
         super.onDestroy()
     }

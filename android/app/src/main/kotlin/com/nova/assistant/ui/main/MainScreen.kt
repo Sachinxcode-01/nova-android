@@ -95,6 +95,7 @@ import com.nova.assistant.data.kNovaThemes
 import com.nova.assistant.launcher.AppLauncher
 import com.nova.assistant.livekit.LiveKitTokenGenerator
 import com.nova.assistant.livekit.NovaLiveKitManager
+import com.nova.assistant.offline.OfflineCommandExecutor
 import com.nova.assistant.permissions.PermissionChecker
 import com.nova.assistant.service.NovaForegroundService
 import com.nova.assistant.ui.components.NovaOrb
@@ -521,6 +522,20 @@ private fun NovaAiChatTab(
         NovaHistoryStore.appendMessage(tid, "user", clean, sourceFallback = "chat")
         busy = true
         scope.launch {
+            // Instant offline device-command fallback when no API key/backend is configured OR as a fast path.
+            val hasCloud = settings.backendUrl.isNotBlank() ||
+                settings.googleApiKey.isNotBlank() ||
+                settings.openRouterApiKey.isNotBlank() ||
+                settings.groqApiKey.isNotBlank()
+            if (!hasCloud) {
+                val localReply = OfflineCommandExecutor.tryExecute(context, clean)
+                if (localReply != null) {
+                    entries.add(ChatEntry("a_${System.currentTimeMillis()}", false, localReply, "offline"))
+                    NovaHistoryStore.appendMessage(tid, "assistant", localReply, meta = "offline", sourceFallback = "chat")
+                    busy = false
+                    return@launch
+                }
+            }
             aiClient.send(clean, settings, history = history).fold(
                 onSuccess = { reply ->
                     val meta = "${reply.providerUsed} • ${reply.latencyMs}ms"
@@ -535,14 +550,20 @@ private fun NovaAiChatTab(
                     NovaHistoryStore.appendMessage(tid, "assistant", reply.text, meta = meta, sourceFallback = "chat")
                 },
                 onFailure = { err ->
-                    entries.add(
-                        ChatEntry(
-                            id = "e_${System.currentTimeMillis()}",
-                            isUser = false,
-                            rawText = err.message ?: "Request failed",
-                            meta = "Error",
-                        ),
-                    )
+                    val localFallback = OfflineCommandExecutor.tryExecute(context, clean)
+                    if (localFallback != null) {
+                        entries.add(ChatEntry("a_${System.currentTimeMillis()}", false, localFallback, "offline fallback"))
+                        NovaHistoryStore.appendMessage(tid, "assistant", localFallback, meta = "offline fallback", sourceFallback = "chat")
+                    } else {
+                        entries.add(
+                            ChatEntry(
+                                id = "e_${System.currentTimeMillis()}",
+                                isUser = false,
+                                rawText = err.message ?: "Request failed",
+                                meta = "Error",
+                            ),
+                        )
+                    }
                 },
             )
             busy = false
@@ -820,6 +841,18 @@ private fun SettingsTab(
                             description = "Optional foreground wake listener (may chime on HyperOS/MIUI).",
                             checked = settings.wakeWordEnabled,
                             onCheckedChange = { v -> configStore.update { it.copy(wakeWordEnabled = v) } },
+                        )
+                        ShadcnToggleRow(
+                            title = "Smart Message Reader",
+                            description = "Read incoming WhatsApp, Telegram & SMS alerts aloud.",
+                            checked = settings.smartNotifReadEnabled,
+                            onCheckedChange = { v -> configStore.update { it.copy(smartNotifReadEnabled = v) } },
+                        )
+                        ShadcnToggleRow(
+                            title = "Headphones Only (Privacy)",
+                            description = "Only announce messages when wired or BT audio is connected.",
+                            checked = settings.smartNotifHeadphonesOnly,
+                            onCheckedChange = { v -> configStore.update { it.copy(smartNotifHeadphonesOnly = v) } },
                         )
                         ShadcnToggleRow(
                             title = "Night Mode (22:00–00:00)",

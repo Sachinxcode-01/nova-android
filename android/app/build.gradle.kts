@@ -62,8 +62,8 @@ android {
         applicationId = "com.nova.assistant"
         minSdk = 30
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.1.0"
+        versionCode = 4
+        versionName = "2.2.0"
 
         buildConfigField("String", "DEFAULT_ASSISTANT_NAME", "\"$defaultName\"")
         buildConfigField("String", "DEFAULT_OWNER_NAME", "\"$defaultOwner\"")

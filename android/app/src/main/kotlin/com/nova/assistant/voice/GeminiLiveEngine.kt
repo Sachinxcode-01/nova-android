@@ -511,12 +511,38 @@ class GeminiLiveEngine(
                 audioModeActive = true
             }
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            // Route Leda audio to the main LOUDSPEAKER (not quiet call earpiece) when no headset/BT is connected.
+            if (!hasHeadsetOrBtOutput()) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    val speaker = audioManager.availableCommunicationDevices
+                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    if (speaker != null) {
+                        audioManager.setCommunicationDevice(speaker)
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    audioManager.isSpeakerphoneOn = true
+                }
+            }
+            // Gently ensure call stream isn't stuck at whisper level.
+            val maxCall = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL).coerceAtLeast(1)
+            val curCall = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+            val minComfortable = (maxCall * 0.80).toInt().coerceAtLeast(1)
+            if (curCall < minComfortable) {
+                audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, minComfortable, 0)
+            }
         } catch (_: Exception) {
         }
     }
 
     private fun leaveCommunicationAudioMode() {
         try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+            }
             if (audioModeActive) {
                 audioManager.mode = prevAudioMode
                 audioModeActive = false
@@ -686,9 +712,31 @@ class GeminiLiveEngine(
 
     private fun playPcm24k(pcm: ByteArray) {
         try {
-            ensureAudioTrack().write(pcm, 0, pcm.size)
+            // Clean soft-limited gain boost so Leda sounds full, warm, and present (not quiet/earpiece-thin).
+            val gain = if (hasHeadsetOrBtOutput()) 1.25f else 1.70f
+            val boosted = applySoftGainPcm16(pcm, gain)
+            ensureAudioTrack().write(boosted, 0, boosted.size)
         } catch (_: Exception) {
         }
+    }
+
+    private fun applySoftGainPcm16(pcm: ByteArray, gain: Float): ByteArray {
+        val out = ByteArray(pcm.size)
+        var i = 0
+        while (i + 1 < pcm.size) {
+            val sample = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xFF)).toShort().toFloat()
+            val scaled = sample * gain
+            // Smooth soft-knee limiter prevents harsh clipping/crackling on loud syllables.
+            val limited = when {
+                scaled > 28000f -> 28000f + (scaled - 28000f) / (1f + (scaled - 28000f) / 10000f)
+                scaled < -28000f -> -28000f + (scaled + 28000f) / (1f - (scaled + 28000f) / 10000f)
+                else -> scaled
+            }.toInt().coerceIn(-32768, 32767)
+            out[i] = (limited and 0xFF).toByte()
+            out[i + 1] = ((limited shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        return out
     }
 
     private fun flushAudioTrack() {
@@ -762,9 +810,12 @@ class GeminiLiveEngine(
         put(decl("remember_fact", "Save an important personal fact or preference about the user.", obj("fact" to str("Fact to remember")), listOf("fact")))
         put(decl("recall_memories", "List saved facts about the user."))
         put(decl("forget_memory", "Remove a saved memory matching a keyword.", obj("query" to str("Keyword")), listOf("query")))
-        put(decl("add_reminder", "Save a reminder in Nova.", obj("text" to str("Reminder text"), "time" to str("Optional time label")), listOf("text")))
+        put(decl("add_reminder", "Save a reminder in Nova and schedule a real Android notification.", obj("text" to str("Reminder text"), "time" to str("Time label like 'in 10 min', '7:30 pm', or 'tomorrow 9 am'")), listOf("text")))
         put(decl("list_reminders", "List open reminders.", obj("include_done" to boolParam("Include completed reminders"))))
         put(decl("complete_reminder", "Mark a reminder done by keyword.", obj("query" to str("Keyword or ID")), listOf("query")))
+        put(decl("run_routine", "Run a daily routine: morning, focus, sleep, or battery_rescue.", obj("name" to str("morning, focus, sleep, or battery_rescue")), listOf("name")))
+        put(decl("read_latest_message", "Read the latest replyable WhatsApp/Telegram/SMS notification."))
+        put(decl("reply_latest_message", "Reply to the latest incoming message notification via RemoteInput.", obj("reply_text" to str("Reply text")), listOf("reply_text")))
         put(decl("set_night_mode", "Control Night Mode: on, off, auto, or status.", obj("mode" to str("on, off, auto, or status")), listOf("mode")))
         put(decl("manage_roast_friend", "Manage friend roast profiles: profile, opt_out, opt_in, log_roast, add_moment.", obj("action" to str("Action"), "friend" to str("Friend name"), "note" to str("Optional roast angle or moment")), listOf("action", "friend")))
         put(decl("get_day_recap", "Get a gentle summary of today's mood, chats, and reminders."))

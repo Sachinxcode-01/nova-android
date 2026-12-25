@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.nova.assistant.notifications.NovaSmartReader
 import java.util.Collections
 
 data class NovaNotificationItem(
@@ -72,6 +73,7 @@ class NovaNotificationService : NotificationListenerService() {
                 buffer.removeAt(buffer.lastIndex)
             }
         }
+        NovaSmartReader.onNotificationPosted(applicationContext, item)
     }
 
     private fun toItem(sbn: StatusBarNotification): NovaNotificationItem? {

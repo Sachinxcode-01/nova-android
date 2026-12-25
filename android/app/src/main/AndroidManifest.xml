@@ -90,5 +90,35 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- Android Quick Settings Tile ("Ask Nova") -->
+        <service
+            android:name=".service.NovaQuickSettingsTile"
+            android:exported="true"
+            android:icon="@android:drawable/ic_btn_speak_now"
+            android:label="Ask Nova"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Local Reminder Alarm Notifications (Mark Done / Snooze 10m) -->
+        <receiver
+            android:name=".reminders.ReminderReceiver"
+            android:exported="false" />
+
+        <!-- Minimal Home Screen Widget ("Ask Nova") -->
+        <receiver
+            android:name=".widget.NovaHomeWidget"
+            android:exported="true"
+            android:label="Nova AI Voice">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/nova_widget_info" />
+        </receiver>
     </application>
 </manifest>

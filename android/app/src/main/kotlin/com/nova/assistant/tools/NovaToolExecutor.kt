@@ -18,6 +18,9 @@ import com.nova.assistant.intelligence.HumanPresence
 import com.nova.assistant.intelligence.NightModeManager
 import com.nova.assistant.intelligence.RoastManager
 import com.nova.assistant.launcher.AppLauncher
+import com.nova.assistant.notifications.NovaSmartReader
+import com.nova.assistant.reminders.ReminderScheduler
+import com.nova.assistant.routines.NovaRoutineRunner
 import com.nova.assistant.safety.SafetyGuardrail
 import com.nova.assistant.service.NovaAccessibilityService
 import com.nova.assistant.service.NovaNotificationService
@@ -313,8 +316,35 @@ class NovaToolExecutor(private val context: Context) {
                     JSONObject().put("ok", ok).put("message", if (ok) "Forgotten." else "No matching memory found.")
                 }
                 "add_reminder" -> {
-                    val item = NovaHistoryStore.addReminder(args.optString("text"), args.optString("time"))
-                    JSONObject().put("ok", true).put("id", item.id).put("text", item.text).put("time", item.timeLabel)
+                    val txt = args.optString("text")
+                    val timeLabel = args.optString("time")
+                    val item = NovaHistoryStore.addReminder(txt, timeLabel)
+                    val triggerAt = ReminderScheduler.parseTriggerAtMs(timeLabel)
+                    val scheduled = ReminderScheduler.schedule(context, item.id, item.text, triggerAt)
+                    JSONObject()
+                        .put("ok", true)
+                        .put("id", item.id)
+                        .put("text", item.text)
+                        .put("time", item.timeLabel)
+                        .put("notification_scheduled", scheduled)
+                }
+                "run_routine" -> NovaRoutineRunner.run(context, args.optString("name", "morning"))
+                "read_latest_message" -> {
+                    val m = NovaSmartReader.latestReplyable
+                    if (m == null) JSONObject().put("ok", false).put("error", "No recent replyable message.")
+                    else JSONObject().put("ok", true).put("key", m.key).put("title", m.title).put("text", m.text).put("packageName", m.packageName)
+                }
+                "reply_latest_message" -> {
+                    val m = NovaSmartReader.latestReplyable
+                        ?: return@execute JSONObject().put("ok", false).put("error", "No recent replyable message.")
+                    val replyText = args.optString("reply_text").ifBlank { args.optString("text") }
+                    val allowed = SafetyGuardrail.requireApprovalIfSensitive(
+                        action = "Reply to ${m.title}",
+                        packageName = m.packageName,
+                        targetText = replyText,
+                    )
+                    if (!allowed) JSONObject().put("ok", false).put("blocked", true).put("error", "User denied reply")
+                    else JSONObject().put("ok", NovaNotificationService.replyToNotification(m.key, replyText)).put("replied_to", m.title)
                 }
                 "list_reminders" -> {
                     val arr = JSONArray()

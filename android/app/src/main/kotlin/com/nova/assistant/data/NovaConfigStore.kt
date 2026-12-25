@@ -63,6 +63,8 @@ data class NovaAppSettings(
     val nightModeAuto: Boolean = true,
     val speakingPace: String = "slow", // slow | natural | brisk
     val wakeWordEnabled: Boolean = false,
+    val smartNotifReadEnabled: Boolean = false,
+    val smartNotifHeadphonesOnly: Boolean = true,
     val autoConnectLiveKit: Boolean = false,
     val acceptedTerms: Boolean = false,
     val customRoomName: String = "nova-mobile-room",
@@ -124,6 +126,8 @@ class NovaConfigStore(context: Context) {
         nightModeAuto = prefs.getBoolean("nightModeAuto", true),
         speakingPace = prefs.getString("speakingPace", "slow") ?: "slow",
         wakeWordEnabled = prefs.getBoolean("wakeWordEnabled", false),
+        smartNotifReadEnabled = prefs.getBoolean("smartNotifReadEnabled", false),
+        smartNotifHeadphonesOnly = prefs.getBoolean("smartNotifHeadphonesOnly", true),
         autoConnectLiveKit = prefs.getBoolean("autoConnectLiveKit", false),
         acceptedTerms = prefs.getBoolean("acceptedTerms", false),
         customRoomName = prefs.getString("customRoomName", "nova-mobile-room") ?: "nova-mobile-room",
@@ -151,6 +155,8 @@ class NovaConfigStore(context: Context) {
             .putBoolean("nightModeAuto", s.nightModeAuto)
             .putString("speakingPace", s.speakingPace)
             .putBoolean("wakeWordEnabled", s.wakeWordEnabled)
+            .putBoolean("smartNotifReadEnabled", s.smartNotifReadEnabled)
+            .putBoolean("smartNotifHeadphonesOnly", s.smartNotifHeadphonesOnly)
             .putBoolean("autoConnectLiveKit", s.autoConnectLiveKit)
             .putBoolean("acceptedTerms", s.acceptedTerms)
             .putString("customRoomName", s.customRoomName.trim().ifEmpty { "nova-mobile-room" })
