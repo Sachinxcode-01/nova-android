@@ -220,6 +220,70 @@ class NovaAccessibilityService : AccessibilityService() {
         return false to "No matching control found"
     }
 
+    /** Finds the first visible node matching any viewId suffix/substring and taps it. */
+    fun clickByViewId(viewIds: List<String>): Pair<Boolean, String> {
+        if (!::actionExecutor.isInitialized) return false to "Executor not ready"
+        actionExecutor.resetAbort()
+        val snapshot = extractUiTree()
+        for (target in viewIds) {
+            val needle = target.trim().lowercase()
+            if (needle.isEmpty()) continue
+            for (i in 0 until snapshot.json.length()) {
+                val obj = snapshot.json.optJSONObject(i) ?: continue
+                val vid = obj.optString("viewId").lowercase()
+                if (vid.isNotEmpty() && (vid == needle || vid.endsWith(":id/$needle") || vid.contains(needle))) {
+                    val ok = actionExecutor.tapNode(obj.optInt("id"))
+                    if (ok) return true to obj.optString("viewId")
+                }
+            }
+        }
+        return false to "No matching viewId found"
+    }
+
+    /** Finds the first editable input (optionally filtered by viewId hints) and sets text. */
+    fun inputIntoEditable(
+        text: String,
+        preferredViewIds: List<String> = emptyList(),
+        submit: Boolean = false,
+    ): Boolean {
+        if (!::actionExecutor.isInitialized) return false
+        actionExecutor.resetAbort()
+        val snapshot = extractUiTree()
+        // 1. Prefer editable nodes matching viewId hints (e.g. WhatsApp entry / search box).
+        if (preferredViewIds.isNotEmpty()) {
+            for (hint in preferredViewIds) {
+                val needle = hint.trim().lowercase()
+                for (i in 0 until snapshot.json.length()) {
+                    val obj = snapshot.json.optJSONObject(i) ?: continue
+                    if (obj.optBoolean("editable") && obj.optString("viewId").lowercase().contains(needle)) {
+                        if (actionExecutor.inputText(obj.optInt("id"), text, submit)) return true
+                    }
+                }
+            }
+        }
+        // 2. Fall back to the first visible editable node.
+        for (i in 0 until snapshot.json.length()) {
+            val obj = snapshot.json.optJSONObject(i) ?: continue
+            if (obj.optBoolean("editable")) {
+                if (actionExecutor.inputText(obj.optInt("id"), text, submit)) return true
+            }
+        }
+        return false
+    }
+
+    /** Checks if any node with a matching viewId/desc is currently visible and returns its text. */
+    fun textOfViewId(viewIdHint: String): String? {
+        val needle = viewIdHint.trim().lowercase()
+        val snapshot = extractUiTree()
+        for (i in 0 until snapshot.json.length()) {
+            val obj = snapshot.json.optJSONObject(i) ?: continue
+            if (obj.optString("viewId").lowercase().contains(needle)) {
+                return obj.optString("text")
+            }
+        }
+        return null
+    }
+
     /** Expands Quick Settings and taps the first matching tile (Hotspot, Wi-Fi, Data, Screen Record, etc.). */
     suspend fun clickQuickSettingsTile(keywords: List<String>): Pair<Boolean, String> {
         if (!runGlobalAction("QUICK_SETTINGS")) return false to "Could not expand Quick Settings"

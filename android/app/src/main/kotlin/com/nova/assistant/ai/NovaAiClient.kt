@@ -26,6 +26,40 @@ data class AiReplyResult(
  * routing through the standalone deployable nova_backend/.
  */
 class NovaAiClient {
+    companion object {
+        /** Parses one SSE `data: ...` line from Gemini or OpenAI-compatible streams. */
+        internal fun parseSseDelta(provider: String, rawLine: String): String? {
+            val line = rawLine.trim()
+            if (!line.startsWith("data:")) return null
+            val payload = line.removePrefix("data:").trim()
+            if (payload.isEmpty() || payload == "[DONE]") return null
+            return try {
+                val json = JSONObject(payload)
+                if (provider == "gemini") {
+                    val parts = json.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?: return null
+                    val sb = StringBuilder()
+                    for (i in 0 until parts.length()) {
+                        val p = parts.optJSONObject(i) ?: continue
+                        if (p.optBoolean("thought", false)) continue
+                        sb.append(p.optString("text"))
+                    }
+                    sb.toString().takeIf { it.isNotEmpty() }
+                } else {
+                    json.optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("delta")
+                        ?.optString("content")
+                        ?.takeIf { it.isNotEmpty() }
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
     private fun systemPrompt(settings: NovaAppSettings, extraHint: String = ""): String = """
 ${NovaSystemPrompt.buildForSession(settings, isReconnect = false, extraTurnHint = extraHint)}
 
@@ -295,6 +329,189 @@ Do not force a card on casual human chat.
             ?.trim()
             .orEmpty()
             .ifEmpty { "No response returned." }
+    }
+
+    /**
+     * Streams incremental reply chunks via SSE (Gemini / OpenRouter / Groq) and falls
+     * back cleanly to send() when using the backend proxy or if streaming is unavailable.
+     */
+    suspend fun stream(
+        prompt: String,
+        settings: NovaAppSettings,
+        history: List<Pair<String, String>> = emptyList(),
+        onDelta: suspend (String) -> Unit,
+    ): Result<AiReplyResult> = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val emo = EmotionEngine.analyzeUserUtterance(prompt)
+        val listeningCue = HumanPresence.observeUserMessage(prompt, settings.language, emo.mood)
+        val roastCue = RoastManager.observeUserMessage(prompt)
+        val nightCue = NightModeManager.parseCommand(prompt)?.let { NightModeManager.applyCommand(it, settings.nightModeAuto) }.orEmpty()
+        val turnHint = listOf(listeningCue, roastCue, nightCue).filter { it.isNotBlank() }.joinToString("\n")
+        val sysText = systemPrompt(settings, turnHint)
+
+        // Backend proxy stays on standard non-streaming endpoint.
+        if (settings.backendUrl.isNotBlank()) {
+            val res = send(prompt, settings, history = history)
+            res.onSuccess { onDelta(it.text) }
+            return@withContext res
+        }
+
+        val ordered = buildProviderOrder(settings, requireVision = false)
+        if (ordered.isEmpty()) {
+            return@withContext send(prompt, settings, history = history)
+        }
+
+        for (provider in ordered) {
+            try {
+                val acc = StringBuilder()
+                val label = when (provider) {
+                    "gemini" -> streamGemini(prompt, settings, history, sysText) { chunk ->
+                        acc.append(chunk)
+                        onDelta(chunk)
+                    }
+                    "openrouter" -> streamOpenAiCompat(
+                        endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                        apiKey = settings.openRouterApiKey,
+                        model = settings.openRouterModel,
+                        prompt = prompt,
+                        history = history,
+                        sysText = sysText,
+                        providerLabel = "openrouter",
+                    ) { chunk ->
+                        acc.append(chunk)
+                        onDelta(chunk)
+                    }
+                    "groq" -> streamOpenAiCompat(
+                        endpoint = "https://api.groq.com/openai/v1/chat/completions",
+                        apiKey = settings.groqApiKey,
+                        model = settings.groqModel,
+                        prompt = prompt,
+                        history = history,
+                        sysText = sysText,
+                        providerLabel = "groq",
+                    ) { chunk ->
+                        acc.append(chunk)
+                        onDelta(chunk)
+                    }
+                    else -> continue
+                }
+                if (acc.isNotEmpty()) {
+                    return@withContext Result.success(
+                        AiReplyResult(
+                            text = acc.toString().trim(),
+                            providerUsed = label,
+                            latencyMs = System.currentTimeMillis() - start,
+                        ),
+                    )
+                }
+            } catch (_: Exception) {
+                continue
+            }
+        }
+        val fallback = send(prompt, settings, history = history)
+        fallback.onSuccess { onDelta(it.text) }
+        fallback
+    }
+
+    private suspend fun streamGemini(
+        prompt: String,
+        s: NovaAppSettings,
+        history: List<Pair<String, String>>,
+        sysText: String,
+        onChunk: suspend (String) -> Unit,
+    ): String {
+        val contents = JSONArray()
+        for ((role, text) in history.takeLast(14)) {
+            if (text.isBlank()) continue
+            contents.put(
+                JSONObject()
+                    .put("role", if (role == "assistant") "model" else "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", text))),
+            )
+        }
+        contents.put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray().put(JSONObject().put("text", prompt))),
+        )
+        val body = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysText))))
+            .put("contents", contents)
+            .toString()
+
+        val candidates = listOf(
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3-flash-preview",
+            s.geminiModel.trim().removePrefix("models/"),
+            "gemini-flash-latest",
+        ).filter { it.isNotBlank() && !it.startsWith("gemini-2.") }.distinct()
+
+        for (modelId in candidates) {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:streamGenerateContent?alt=sse&key=${s.googleApiKey}"
+            val streamed = readSseStream(url, body, emptyMap(), "gemini", onChunk)
+            if (streamed) return "$modelId • stream"
+        }
+        error("No Gemini streaming model responded")
+    }
+
+    private suspend fun streamOpenAiCompat(
+        endpoint: String,
+        apiKey: String,
+        model: String,
+        prompt: String,
+        history: List<Pair<String, String>>,
+        sysText: String,
+        providerLabel: String,
+        onChunk: suspend (String) -> Unit,
+    ): String {
+        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", sysText))
+        for ((role, text) in history.takeLast(14)) {
+            if (text.isBlank()) continue
+            messages.put(JSONObject().put("role", if (role == "assistant") "assistant" else "user").put("content", text))
+        }
+        messages.put(JSONObject().put("role", "user").put("content", prompt))
+        val body = JSONObject()
+            .put("model", model)
+            .put("stream", true)
+            .put("messages", messages)
+            .toString()
+        val ok = readSseStream(endpoint, body, mapOf("Authorization" to "Bearer $apiKey"), providerLabel, onChunk)
+        if (!ok) error("$providerLabel stream returned empty response")
+        return "$providerLabel • stream"
+    }
+
+    private suspend fun readSseStream(
+        urlStr: String,
+        body: String,
+        extraHeaders: Map<String, String>,
+        provider: String,
+        onChunk: suspend (String) -> Unit,
+    ): Boolean {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 10_000
+            readTimeout = 30_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        var emitted = false
+        try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+            if (conn.responseCode !in 200..299) return false
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    val delta = parseSseDelta(provider, line) ?: continue
+                    emitted = true
+                    onChunk(delta)
+                }
+            }
+            return emitted
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun postJson(

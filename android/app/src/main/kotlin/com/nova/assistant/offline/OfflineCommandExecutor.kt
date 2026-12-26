@@ -7,8 +7,10 @@ import android.os.BatteryManager
 import android.provider.AlarmClock
 import com.nova.assistant.actions.AndroidActionsController
 import com.nova.assistant.actions.ExtendedDeviceController
+import com.nova.assistant.apps.whatsapp.WhatsAppController
 import com.nova.assistant.camera.CameraControlHelper
 import com.nova.assistant.data.NovaHistoryStore
+import com.nova.assistant.guide.NovaFeatureCatalog
 import com.nova.assistant.launcher.AppLauncher
 import com.nova.assistant.reminders.ReminderScheduler
 import com.nova.assistant.routines.NovaRoutineRunner
@@ -129,12 +131,54 @@ object OfflineCommandExecutor {
             return "Reminder saved & scheduled: '${rem.text}' (offline)."
         }
 
+        // Self-explanation: "what can you do", "how does <feature> work", "explain <feature>"
+        if (low.contains("what can you do") || low == "features" || low == "how nova works" || low == "feature guide") {
+            return NovaFeatureCatalog.formatOverview()
+        }
+        Regex("""^(?:how\s+(?:does|do)\s+(.+?)\s+work\??|explain\s+(?:the\s+)?(.+?)(?:\s+feature)?)$""")
+            .find(low)?.let { m ->
+                val topic = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim()
+                val match = NovaFeatureCatalog.findBestMatch(topic)
+                if (match != null) return NovaFeatureCatalog.formatSpeechExplanation(match)
+            }
+
         // Routines
         Regex("""^(?:run\s+)?(?:routine\s+)?(morning|good morning|focus|focus mode|sleep|sleep mode|battery rescue)$""")
             .find(low)?.let { m ->
                 val res = NovaRoutineRunner.run(appCtx, m.groupValues[1])
                 return res.optString("message", res.optString("error"))
             }
+
+        // WhatsApp quick commands (video call, voice call, open, search, send)
+        val wa = WhatsAppController(appCtx)
+        val waVideoTarget =
+            Regex("""^whatsapp\s+video\s+call\s+(.+)$""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)
+                ?: Regex("""^video\s+call\s+(.+?)\s+(?:on|via|using)\s+whatsapp$""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)
+        if (!waVideoTarget.isNullOrBlank()) {
+            val target = waVideoTarget.trim()
+            val resolved = actions.resolveContactPhone(target)?.second
+            return wa.placeCall(target, resolvedPhone = resolved, isVideo = true).second + " (offline)."
+        }
+        val waVoiceTarget =
+            Regex("""^whatsapp\s+(?:voice\s+|audio\s+)?call\s+(.+)$""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)
+                ?: Regex("""^(?:voice\s+|audio\s+)?call\s+(.+?)\s+(?:on|via|using)\s+whatsapp$""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)
+        if (!waVoiceTarget.isNullOrBlank()) {
+            val target = waVoiceTarget.trim()
+            val resolved = actions.resolveContactPhone(target)?.second
+            return wa.placeCall(target, resolvedPhone = resolved, isVideo = false).second + " (offline)."
+        }
+        Regex("""^search\s+(.+?)\s+(?:on|in)\s+whatsapp$""", RegexOption.IGNORE_CASE).find(text)?.let { m ->
+            return wa.searchContact(m.groupValues[1], openFirstResult = false).second + " (offline)."
+        }
+        Regex("""^(?:whatsapp|message\s+on\s+whatsapp)\s+([^\s]+)\s+(.+)$""", RegexOption.IGNORE_CASE).find(text)?.let { m ->
+            val target = m.groupValues[1]
+            val msg = m.groupValues[2]
+            val resolved = actions.resolveContactPhone(target)?.second
+            return wa.sendMessage(target, resolved, msg, autoSend = true).second + " (offline)."
+        }
+        if (low == "open whatsapp" || low == "whatsapp") {
+            return wa.openHome().second + " (offline)."
+        }
 
         // Open <app>
         Regex("""^open\s+(.+)$""", RegexOption.IGNORE_CASE).find(text)?.let { m ->

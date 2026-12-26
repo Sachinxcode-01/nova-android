@@ -11,9 +11,13 @@ import android.provider.CalendarContract
 import com.nova.assistant.actions.AndroidActionsController
 import com.nova.assistant.actions.ExtendedDeviceController
 import com.nova.assistant.ai.NovaAiClient
+import com.nova.assistant.apps.whatsapp.WhatsAppController
+import com.nova.assistant.calls.NovaCallTracker
 import com.nova.assistant.camera.CameraControlHelper
 import com.nova.assistant.data.NovaConfigStore
 import com.nova.assistant.data.NovaHistoryStore
+import com.nova.assistant.data.OwnerVerificationStore
+import com.nova.assistant.guide.NovaFeatureCatalog
 import com.nova.assistant.intelligence.HumanPresence
 import com.nova.assistant.intelligence.NightModeManager
 import com.nova.assistant.intelligence.RoastManager
@@ -35,6 +39,7 @@ import org.json.JSONObject
 class NovaToolExecutor(private val context: Context) {
     private val appLauncher = AppLauncher(context.applicationContext)
     private val actions = AndroidActionsController(context.applicationContext)
+    private val whatsApp = WhatsAppController(context.applicationContext)
     private val ext = ExtendedDeviceController(context.applicationContext)
     private val aiClient = NovaAiClient()
     private val configStore = NovaConfigStore(context.applicationContext)
@@ -69,9 +74,121 @@ class NovaToolExecutor(private val context: Context) {
                     target = args.optString("target").ifBlank { args.optString("number") },
                     direct = args.optBoolean("direct", false),
                 )
+                "get_call_status" -> {
+                    val inc = NovaCallTracker.incomingCall.value
+                    val active = NovaCallTracker.inCallState.value
+                    val missed = NovaCallTracker.lastMissedCall.value
+                    JSONObject()
+                        .put("ok", true)
+                        .put("incoming_active", inc != null)
+                        .put("incoming_caller", inc?.displayLabel.orEmpty())
+                        .put("incoming_number", inc?.callerNumber.orEmpty())
+                        .put("call_connected", active.active)
+                        .put("speaker_on", active.speakerOn)
+                        .put("muted", active.muted)
+                        .put("recording", active.recording)
+                        .put("last_missed_caller", missed?.displayLabel.orEmpty())
+                        .put("last_missed_number", missed?.callerNumber.orEmpty())
+                        .put(
+                            "message",
+                            when {
+                                inc != null -> "Incoming call from ${inc.displayLabel}"
+                                active.active -> "In call with ${active.call?.displayLabel ?: "caller"}"
+                                missed != null -> "Last missed call was from ${missed.displayLabel}"
+                                else -> "No active or recent missed calls"
+                            },
+                        )
+                }
+                "call_action" -> {
+                    val appCtx = context.applicationContext
+                    val act = args.optString("action").trim().lowercase()
+                    val (ok, msg) = when (act) {
+                        "speaker_on" -> NovaCallTracker.toggleSpeaker(appCtx, true)
+                        "speaker_off" -> NovaCallTracker.toggleSpeaker(appCtx, false)
+                        "speaker", "speaker_toggle" -> NovaCallTracker.toggleSpeaker(appCtx, null)
+                        "mute" -> NovaCallTracker.toggleMute(appCtx, true)
+                        "unmute" -> NovaCallTracker.toggleMute(appCtx, false)
+                        "mute_toggle" -> NovaCallTracker.toggleMute(appCtx, null)
+                        "record", "rec", "call_record" -> NovaCallTracker.toggleCallRecord(appCtx)
+                        "dialpad", "keypad" -> NovaCallTracker.openDialpad(appCtx)
+                        "press_digit", "digit" -> NovaCallTracker.pressDialpadDigit(appCtx, args.optString("digit"))
+                        "end", "end_call", "hang_up" -> NovaCallTracker.rejectCall(appCtx)
+                        else -> false to "Unknown call_action '$act' (use speaker_on/off/toggle, mute/unmute/toggle, record, dialpad, press_digit, end_call)"
+                    }
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "answer_call" -> {
+                    val (ok, msg) = NovaCallTracker.answerCall(context.applicationContext)
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "reject_call" -> {
+                    val replyMsg = args.optString("reply_message").trim()
+                    val callerSnapshot = NovaCallTracker.incomingCall.value
+                    val (ok, msg) = NovaCallTracker.rejectCall(context.applicationContext)
+                    val combined = if (replyMsg.isNotEmpty() && callerSnapshot != null) {
+                        val (_, rMsg) = NovaCallTracker.replyWithMessage(context.applicationContext, replyMsg, callerSnapshot)
+                        "$msg; $rMsg"
+                    } else {
+                        msg
+                    }
+                    JSONObject().put("ok", ok).put("message", combined)
+                }
+                "reply_call_with_message" -> {
+                    val (ok, msg) = NovaCallTracker.replyWithMessage(
+                        context = context.applicationContext,
+                        message = args.optString("message"),
+                    )
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "explain_nova_feature" -> {
+                    val query = args.optString("feature").trim()
+                    val match = if (query.isEmpty()) null else NovaFeatureCatalog.findBestMatch(query)
+                    if (match == null) {
+                        JSONObject()
+                            .put("ok", true)
+                            .put("count", NovaFeatureCatalog.features.size)
+                            .put("message", NovaFeatureCatalog.formatOverview())
+                    } else {
+                        val stepsArr = JSONArray().apply { match.steps.forEach(::put) }
+                        val permsArr = JSONArray().apply { match.permissions.forEach(::put) }
+                        val exArr = JSONArray().apply { match.examples.forEach(::put) }
+                        JSONObject()
+                            .put("ok", true)
+                            .put("id", match.id)
+                            .put("title", match.title)
+                            .put("category", match.category)
+                            .put("how_it_works", match.howItWorks)
+                            .put("steps", stepsArr)
+                            .put("permissions", permsArr)
+                            .put("examples", exArr)
+                            .put("message", NovaFeatureCatalog.formatSpeechExplanation(match))
+                    }
+                }
                 "send_whatsapp_message" -> whatsappMessageGuarded(
                     target = args.optString("target").ifBlank { args.optString("phone") },
                     message = args.optString("message"),
+                    autoSend = args.optBoolean("auto_send", true),
+                )
+                "whatsapp_open" -> {
+                    val target = args.optString("target").trim()
+                    val (ok, msg) = if (target.isEmpty()) whatsApp.openHome()
+                    else whatsApp.searchContact(target, openFirstResult = true)
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "whatsapp_search" -> {
+                    val (ok, msg) = whatsApp.searchContact(
+                        query = args.optString("query").ifBlank { args.optString("target") },
+                        openFirstResult = args.optBoolean("open_chat", false),
+                    )
+                    JSONObject().put("ok", ok).put("message", msg)
+                }
+                "whatsapp_voice_call" -> whatsappCallGuarded(
+                    target = args.optString("target").ifBlank { args.optString("phone") },
+                    isVideo = false,
+                )
+                "whatsapp_video_call" -> whatsappCallGuarded(
+                    target = args.optString("target").ifBlank { args.optString("phone") },
+                    isVideo = true,
                 )
                 "send_whatsapp_media" -> whatsappMediaGuarded(
                     caption = args.optString("caption"),
@@ -166,6 +283,9 @@ class NovaToolExecutor(private val context: Context) {
                     JSONObject().put("ok", true).put("id", note.id).put("title", note.title)
                 }
                 "notes_list" -> {
+                    ownerGateReason(requireStrict = false)?.let { reason ->
+                        return wrapResult(callId, name, JSONObject().put("ok", false).put("blocked", true).put("error", reason))
+                    }
                     val arr = JSONArray()
                     NovaHistoryStore.listNotes(args.optString("query"), args.optInt("limit", 15)).forEach { n ->
                         arr.put(JSONObject().put("id", n.id).put("title", n.title).put("body", n.body))
@@ -237,6 +357,9 @@ class NovaToolExecutor(private val context: Context) {
                     JSONObject().put("ok", ok).put("message", msg)
                 }
                 "shop_proceed_to_order" -> {
+                    ownerGateReason()?.let { reason ->
+                        return wrapResult(callId, name, JSONObject().put("ok", false).put("blocked", true).put("error", reason))
+                    }
                     val store = args.optString("store", "amazon")
                     val allowed = SafetyGuardrail.requireApprovalIfSensitive(
                         action = "Proceed to checkout / order",
@@ -307,6 +430,9 @@ class NovaToolExecutor(private val context: Context) {
                     JSONObject().put("ok", ok).put("message", msg)
                 }
                 "recall_memories" -> {
+                    ownerGateReason(requireStrict = false)?.let { reason ->
+                        return wrapResult(callId, name, JSONObject().put("ok", false).put("blocked", true).put("error", reason))
+                    }
                     val arr = JSONArray()
                     NovaHistoryStore.listFacts(15).forEach { arr.put(it.text) }
                     JSONObject().put("ok", true).put("facts", arr)
@@ -375,6 +501,20 @@ class NovaToolExecutor(private val context: Context) {
                     configStore.update { it.copy(speakingPace = pace) }
                     JSONObject().put("ok", true).put("speaking_pace", pace)
                 }
+                "check_speaker_status" -> {
+                    val snap = OwnerVerificationStore.snapshot.value
+                    val st = snap.state
+                    JSONObject()
+                        .put("ok", true)
+                        .put("identity", st.identity.name)
+                        .put("label", st.identity.label)
+                        .put("speaker_name", st.displayName.ifBlank { st.identity.label })
+                        .put("owner_name", snap.ownerProfile?.name ?: configStore.settings.value.ownerName)
+                        .put("confidence_pct", st.confidencePct)
+                        .put("method", st.method)
+                        .put("strict_owner_mode", configStore.settings.value.strictOwnerMode)
+                        .put("enrolled_users", snap.profiles.size)
+                }
                 else -> JSONObject()
                     .put("ok", false)
                     .put("error", "Unknown Android tool: $name")
@@ -385,15 +525,39 @@ class NovaToolExecutor(private val context: Context) {
                 .put("error", e.message ?: "Tool execution failed")
         }
 
-        return JSONObject()
+        return wrapResult(callId, name, result)
+    }
+
+    private fun wrapResult(callId: String, name: String, result: JSONObject): JSONObject =
+        JSONObject()
             .put("type", "tool_result")
             .put("id", callId)
             .put("name", name)
             .put("ok", result.optBoolean("ok", false))
             .put("result", result)
+
+    private fun ownerGateReason(requireStrict: Boolean = true): String? {
+        val cfg = configStore.settings.value
+        if (!cfg.userVerificationEnabled) return null
+        val snap = OwnerVerificationStore.snapshot.value
+        if (snap.isLockedOut) {
+            return "Security lockout active (${snap.lockoutRemainingSec}s left). Verify as Owner with face or PIN."
+        }
+        val effectiveLevel = if (cfg.strictOwnerMode) "strict" else cfg.securityLevel
+        val shouldBlock = when (effectiveLevel) {
+            "strict" -> true
+            "balanced" -> !requireStrict
+            else -> false
+        }
+        if (!shouldBlock || !snap.hasAnyEnrollment || snap.state.isOwnerVerified) return null
+        val owner = snap.ownerProfile?.name ?: cfg.ownerName
+        return "Blocked by Owner Lock ($effectiveLevel): speaker is ${snap.state.identity.label}. Verify as $owner in Profile first."
     }
 
     private suspend fun makeCallGuarded(target: String, direct: Boolean): JSONObject {
+        ownerGateReason()?.let { reason ->
+            return JSONObject().put("ok", false).put("blocked", true).put("error", reason)
+        }
         val allowed = SafetyGuardrail.requireApprovalIfSensitive(
             action = if (direct) "Place direct call" else "Open dialer",
             packageName = "com.android.dialer",
@@ -404,18 +568,41 @@ class NovaToolExecutor(private val context: Context) {
         return JSONObject().put("ok", ok).put("message", msg)
     }
 
-    private suspend fun whatsappMessageGuarded(target: String, message: String): JSONObject {
+    private suspend fun whatsappMessageGuarded(target: String, message: String, autoSend: Boolean = true): JSONObject {
+        ownerGateReason()?.let { reason ->
+            return JSONObject().put("ok", false).put("blocked", true).put("error", reason)
+        }
         val allowed = SafetyGuardrail.requireApprovalIfSensitive(
             action = "WhatsApp message",
             packageName = "com.whatsapp",
             targetText = "send to $target: $message",
         )
         if (!allowed) return JSONObject().put("ok", false).put("blocked", true).put("error", "User denied WhatsApp send")
-        val (ok, msg) = actions.sendWhatsAppMessage(target, message)
+        val resolved = if (target.isNotBlank()) actions.resolveContactPhone(target)?.second else null
+        val (ok, msg) = whatsApp.sendMessage(target, resolved, message, autoSend = autoSend)
+        return JSONObject().put("ok", ok).put("message", msg)
+    }
+
+    private suspend fun whatsappCallGuarded(target: String, isVideo: Boolean): JSONObject {
+        ownerGateReason()?.let { reason ->
+            return JSONObject().put("ok", false).put("blocked", true).put("error", reason)
+        }
+        val kind = if (isVideo) "video" else "voice"
+        val allowed = SafetyGuardrail.requireApprovalIfSensitive(
+            action = "WhatsApp $kind call",
+            packageName = "com.whatsapp",
+            targetText = "$kind call $target",
+        )
+        if (!allowed) return JSONObject().put("ok", false).put("blocked", true).put("error", "User denied WhatsApp $kind call")
+        val resolved = if (target.isNotBlank()) actions.resolveContactPhone(target)?.second else null
+        val (ok, msg) = whatsApp.placeCall(target, resolvedPhone = resolved, isVideo = isVideo)
         return JSONObject().put("ok", ok).put("message", msg)
     }
 
     private suspend fun whatsappMediaGuarded(caption: String, kind: String): JSONObject {
+        ownerGateReason()?.let { reason ->
+            return JSONObject().put("ok", false).put("blocked", true).put("error", reason)
+        }
         val allowed = SafetyGuardrail.requireApprovalIfSensitive(
             action = "Share WhatsApp $kind",
             packageName = "com.whatsapp",
@@ -427,6 +614,9 @@ class NovaToolExecutor(private val context: Context) {
     }
 
     private suspend fun smsGuarded(target: String, body: String): JSONObject {
+        ownerGateReason()?.let { reason ->
+            return JSONObject().put("ok", false).put("blocked", true).put("error", reason)
+        }
         val allowed = SafetyGuardrail.requireApprovalIfSensitive(
             action = "Compose SMS",
             packageName = "com.android.mms",

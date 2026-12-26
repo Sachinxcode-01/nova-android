@@ -65,6 +65,23 @@ data class NovaAppSettings(
     val wakeWordEnabled: Boolean = false,
     val smartNotifReadEnabled: Boolean = false,
     val smartNotifHeadphonesOnly: Boolean = true,
+    val callAssistantEnabled: Boolean = true,
+    val missedCallReminderEnabled: Boolean = true,
+    val quickRejectMessage: String = "Busy right now, I'll call you back soon.",
+    val userVerificationEnabled: Boolean = true,
+    val autoVoiceDetectEnabled: Boolean = true,
+    val autoCameraVerifyEnabled: Boolean = true,
+    val autoCameraOnStartEnabled: Boolean = false,
+    val livenessCheckEnabled: Boolean = true,
+    val strictOwnerMode: Boolean = false,
+    val securityLevel: String = "balanced", // relaxed | balanced | strict
+    val ownerPinHash: String = "",
+    val helpMaxEnabled: Boolean = false,
+    val helpMaxTrigger: String = "Help Nova",
+    val helpMaxTrustedNumbers: String = "",
+    val helpMaxAutoCallBack: Boolean = true,
+    val helpMaxSirenEnabled: Boolean = false,
+    val helpMaxLiveTrackEnabled: Boolean = true,
     val autoConnectLiveKit: Boolean = false,
     val acceptedTerms: Boolean = false,
     val customRoomName: String = "nova-mobile-room",
@@ -80,7 +97,18 @@ data class NovaAppSettings(
  * UI/assistant preferences in SharedPreferences.
  */
 class NovaConfigStore(context: Context) {
-    private val prefs = context.getSharedPreferences("nova_config_v2", Context.MODE_PRIVATE)
+    companion object {
+        const val PREFS_NAME = "nova_config_v2"
+        const val KEY_HELP_MAX_ENABLED = "helpMaxEnabled"
+        const val KEY_HELP_MAX_TRIGGER = "helpMaxTrigger"
+        const val KEY_HELP_MAX_TRUSTED = "helpMaxTrustedNumbers"
+        const val KEY_HELP_MAX_AUTO_CALL = "helpMaxAutoCallBack"
+        const val KEY_HELP_MAX_SIREN = "helpMaxSirenEnabled"
+        const val KEY_HELP_MAX_LIVE_TRACK = "helpMaxLiveTrackEnabled"
+        const val DEFAULT_HELP_MAX_TRIGGER = "Help Nova"
+    }
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val keyAlias = "nova_keystore_aes_v1"
 
     private val _settings = MutableStateFlow(load())
@@ -100,6 +128,7 @@ class NovaConfigStore(context: Context) {
     fun clearAllData() {
         prefs.edit().clear().apply()
         NovaHistoryStore.clearAll()
+        OwnerVerificationStore.clearAll()
         _settings.value = NovaAppSettings()
     }
 
@@ -128,6 +157,27 @@ class NovaConfigStore(context: Context) {
         wakeWordEnabled = prefs.getBoolean("wakeWordEnabled", false),
         smartNotifReadEnabled = prefs.getBoolean("smartNotifReadEnabled", false),
         smartNotifHeadphonesOnly = prefs.getBoolean("smartNotifHeadphonesOnly", true),
+        callAssistantEnabled = prefs.getBoolean("callAssistantEnabled", true),
+        missedCallReminderEnabled = prefs.getBoolean("missedCallReminderEnabled", true),
+        quickRejectMessage = prefs.getString("quickRejectMessage", "Busy right now, I'll call you back soon.")
+            ?: "Busy right now, I'll call you back soon.",
+        userVerificationEnabled = prefs.getBoolean("userVerificationEnabled", true),
+        autoVoiceDetectEnabled = prefs.getBoolean("autoVoiceDetectEnabled", true),
+        autoCameraVerifyEnabled = prefs.getBoolean("autoCameraVerifyEnabled", true),
+        autoCameraOnStartEnabled = prefs.getBoolean("autoCameraOnStartEnabled", false),
+        livenessCheckEnabled = prefs.getBoolean("livenessCheckEnabled", true),
+        strictOwnerMode = prefs.getBoolean("strictOwnerMode", false),
+        securityLevel = prefs.getString("securityLevel", "balanced") ?: "balanced",
+        ownerPinHash = prefs.getString("ownerPinHash", "") ?: "",
+        helpMaxEnabled = prefs.getBoolean(KEY_HELP_MAX_ENABLED, false),
+        helpMaxTrigger = prefs.getString(KEY_HELP_MAX_TRIGGER, DEFAULT_HELP_MAX_TRIGGER)
+            ?.trim()?.ifEmpty { DEFAULT_HELP_MAX_TRIGGER }
+            ?.let { if (it.equals("Help Max", ignoreCase = true)) DEFAULT_HELP_MAX_TRIGGER else it }
+            ?: DEFAULT_HELP_MAX_TRIGGER,
+        helpMaxTrustedNumbers = prefs.getString(KEY_HELP_MAX_TRUSTED, "") ?: "",
+        helpMaxAutoCallBack = prefs.getBoolean(KEY_HELP_MAX_AUTO_CALL, true),
+        helpMaxSirenEnabled = prefs.getBoolean(KEY_HELP_MAX_SIREN, false),
+        helpMaxLiveTrackEnabled = prefs.getBoolean(KEY_HELP_MAX_LIVE_TRACK, true),
         autoConnectLiveKit = prefs.getBoolean("autoConnectLiveKit", false),
         acceptedTerms = prefs.getBoolean("acceptedTerms", false),
         customRoomName = prefs.getString("customRoomName", "nova-mobile-room") ?: "nova-mobile-room",
@@ -157,6 +207,23 @@ class NovaConfigStore(context: Context) {
             .putBoolean("wakeWordEnabled", s.wakeWordEnabled)
             .putBoolean("smartNotifReadEnabled", s.smartNotifReadEnabled)
             .putBoolean("smartNotifHeadphonesOnly", s.smartNotifHeadphonesOnly)
+            .putBoolean("callAssistantEnabled", s.callAssistantEnabled)
+            .putBoolean("missedCallReminderEnabled", s.missedCallReminderEnabled)
+            .putString("quickRejectMessage", s.quickRejectMessage.trim().ifEmpty { "Busy right now, I'll call you back soon." })
+            .putBoolean("userVerificationEnabled", s.userVerificationEnabled)
+            .putBoolean("autoVoiceDetectEnabled", s.autoVoiceDetectEnabled)
+            .putBoolean("autoCameraVerifyEnabled", s.autoCameraVerifyEnabled)
+            .putBoolean("autoCameraOnStartEnabled", s.autoCameraOnStartEnabled)
+            .putBoolean("livenessCheckEnabled", s.livenessCheckEnabled)
+            .putBoolean("strictOwnerMode", s.strictOwnerMode)
+            .putString("securityLevel", s.securityLevel)
+            .putString("ownerPinHash", s.ownerPinHash)
+            .putBoolean(KEY_HELP_MAX_ENABLED, s.helpMaxEnabled)
+            .putString(KEY_HELP_MAX_TRIGGER, s.helpMaxTrigger.trim().ifEmpty { DEFAULT_HELP_MAX_TRIGGER })
+            .putString(KEY_HELP_MAX_TRUSTED, s.helpMaxTrustedNumbers.trim())
+            .putBoolean(KEY_HELP_MAX_AUTO_CALL, s.helpMaxAutoCallBack)
+            .putBoolean(KEY_HELP_MAX_SIREN, s.helpMaxSirenEnabled)
+            .putBoolean(KEY_HELP_MAX_LIVE_TRACK, s.helpMaxLiveTrackEnabled)
             .putBoolean("autoConnectLiveKit", s.autoConnectLiveKit)
             .putBoolean("acceptedTerms", s.acceptedTerms)
             .putString("customRoomName", s.customRoomName.trim().ifEmpty { "nova-mobile-room" })

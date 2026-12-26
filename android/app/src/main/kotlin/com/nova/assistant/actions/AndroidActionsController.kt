@@ -87,7 +87,9 @@ class AndroidActionsController(private val context: Context) {
     // --- WhatsApp (Chat, Message, Media) ---
     fun sendWhatsAppMessage(target: String, message: String): Pair<Boolean, String> {
         val resolved = if (target.isNotBlank()) resolveContactPhone(target) else null
-        val digits = (resolved?.second ?: target).replace(Regex("\\D"), "")
+        val wa = com.nova.assistant.apps.whatsapp.WhatsAppController(context)
+        val pkg = wa.installedPackage()
+        val digits = wa.normalizeWhatsAppNumber(resolved?.second ?: target)
         val encoded = URLEncoder.encode(message, "UTF-8")
         val url = if (digits.isNotEmpty()) {
             "https://api.whatsapp.com/send?phone=$digits&text=$encoded"
@@ -97,7 +99,7 @@ class AndroidActionsController(private val context: Context) {
         return try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                setPackage("com.whatsapp")
+                if (pkg != null) setPackage(pkg)
             }
             context.startActivity(intent)
             true to "Opened WhatsApp message${resolved?.let { " for ${it.first}" }.orEmpty()}"

@@ -25,8 +25,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.nova.assistant.ai.NovaAiClient
-import com.nova.assistant.data.NovaConfigStore
 import com.nova.assistant.data.kNovaThemes
 import com.nova.assistant.livekit.NovaLiveKitManager
 import com.nova.assistant.notifications.NovaSmartReader
@@ -36,8 +34,7 @@ import com.nova.assistant.ui.onboarding.OnboardingScreen
 import com.nova.assistant.ui.splash.SplashScreen
 import com.nova.assistant.ui.theme.NovaBackground
 import com.nova.assistant.ui.theme.NovaTheme
-import com.nova.assistant.voice.GeminiLiveEngine
-import com.nova.assistant.voice.WakeWordListener
+import com.nova.assistant.voice.NovaVoiceRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,51 +44,27 @@ private enum class AppRoute { SPLASH, ONBOARDING, MAIN }
 class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_AUTO_START_VOICE = "com.nova.assistant.AUTO_START_VOICE"
+        const val EXTRA_OPEN_ROUTINES = "com.nova.assistant.OPEN_ROUTINES"
     }
 
-    private lateinit var geminiLiveEngine: GeminiLiveEngine
-    private lateinit var wakeWordListener: WakeWordListener
     private lateinit var liveKitManager: NovaLiveKitManager
-    private lateinit var configStore: NovaConfigStore
-    private val aiClient = NovaAiClient()
     private var pendingAutoStartVoice by mutableStateOf(false)
+    private var pendingOpenRoutines by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         pendingAutoStartVoice = intent?.getBooleanExtra(EXTRA_AUTO_START_VOICE, false) == true
-        configStore = NovaConfigStore(applicationContext)
+        pendingOpenRoutines = intent?.getBooleanExtra(EXTRA_OPEN_ROUTINES, false) == true
+        // Consume one-shot launch extras so Activity recreation never directly restarts voice.
+        intent?.removeExtra(EXTRA_AUTO_START_VOICE)
+        intent?.removeExtra(EXTRA_OPEN_ROUTINES)
+
+        NovaVoiceRuntime.ensureInit(applicationContext)
         liveKitManager = NovaLiveKitManager(applicationContext)
-
-        geminiLiveEngine = GeminiLiveEngine(
-            context = applicationContext,
-            onSessionStateChanged = { active ->
-                if (active) {
-                    wakeWordListener.pauseForVoiceSession()
-                } else if (
-                    configStore.settings.value.wakeWordEnabled &&
-                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-                ) {
-                    wakeWordListener.resumeAfterVoiceSession(delayMs = 3_200L)
-                }
-            },
-        )
-
-        wakeWordListener = WakeWordListener(
-            context = applicationContext,
-            canStartNow = {
-                !geminiLiveEngine.isRunning() &&
-                    configStore.settings.value.wakeWordEnabled &&
-                    configStore.settings.value.googleApiKey.isNotBlank() &&
-                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-            },
-            onWakeDetected = {
-                val s = configStore.settings.value
-                if (s.googleApiKey.isNotBlank() && !geminiLiveEngine.isRunning()) {
-                    geminiLiveEngine.start(settings = s, liveModel = s.liveModel)
-                }
-            },
-        )
+        val configStore = NovaVoiceRuntime.configStore
+        val geminiLiveEngine = NovaVoiceRuntime.geminiLiveEngine
+        val aiClient = NovaVoiceRuntime.aiClient
 
         setContent {
             val settings by configStore.settings.collectAsState()
@@ -111,29 +84,24 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Keep "Hey Nova" wake-word listener synced with Settings toggle & permission state.
+                // Keep shared wake-word listener synced with route, Settings toggle & permission state.
                 LaunchedEffect(route, settings.wakeWordEnabled, permissions.microphone, settings.googleApiKey) {
-                    val shouldWake = route == AppRoute.MAIN &&
-                        settings.wakeWordEnabled &&
-                        permissions.microphone &&
-                        settings.googleApiKey.isNotBlank()
-                    if (shouldWake) {
-                        if (!geminiLiveEngine.isRunning()) wakeWordListener.start()
-                    } else {
-                        wakeWordListener.stop()
-                    }
+                    NovaVoiceRuntime.setMainState(
+                        inForeground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                        onMainRoute = route == AppRoute.MAIN,
+                    )
                 }
 
-                // Pause wake listener in background so Android never throws continuous mic-error loops.
-                DisposableEffect(lifecycleOwner) {
+                // Update foreground state cleanly; background wake stays active when the floating orb runs.
+                DisposableEffect(lifecycleOwner, route) {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
                             Lifecycle.Event.ON_RESUME -> {
                                 permissions = PermissionChecker.snapshot(this@MainActivity)
-                                wakeWordListener.setForeground(true)
+                                NovaVoiceRuntime.setMainState(inForeground = true, onMainRoute = route == AppRoute.MAIN)
                             }
                             Lifecycle.Event.ON_PAUSE -> {
-                                wakeWordListener.setForeground(false)
+                                NovaVoiceRuntime.setMainState(inForeground = false, onMainRoute = route == AppRoute.MAIN)
                             }
                             else -> Unit
                         }
@@ -176,6 +144,8 @@ class MainActivity : ComponentActivity() {
                                 geminiLiveEngine = geminiLiveEngine,
                                 liveKitManager = liveKitManager,
                                 aiClient = aiClient,
+                                openRoutinesOnStart = pendingOpenRoutines,
+                                onRoutinesRequestConsumed = { pendingOpenRoutines = false },
                                 onOpenPermissions = { route = AppRoute.ONBOARDING },
                             )
                         }
@@ -190,12 +160,20 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.getBooleanExtra(EXTRA_AUTO_START_VOICE, false)) {
             pendingAutoStartVoice = true
+            intent.removeExtra(EXTRA_AUTO_START_VOICE)
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_ROUTINES, false)) {
+            pendingOpenRoutines = true
+            intent.removeExtra(EXTRA_OPEN_ROUTINES)
         }
     }
 
     override fun onDestroy() {
-        wakeWordListener.stop()
-        geminiLiveEngine.stop()
+        NovaVoiceRuntime.setMainState(inForeground = false, onMainRoute = false)
+        if (!NovaVoiceRuntime.isOverlayRunning) {
+            NovaVoiceRuntime.wakeWordListener.stop()
+            NovaVoiceRuntime.geminiLiveEngine.stop()
+        }
         NovaSmartReader.shutdown()
         CoroutineScope(Dispatchers.IO).launch { liveKitManager.disconnect() }
         super.onDestroy()

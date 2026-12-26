@@ -80,6 +80,11 @@ object NovaSmartReader {
         }
     }
 
+    /** Public TTS helper used by call announcements and missed-call reminders. */
+    fun speakAnnouncement(context: Context, text: String) {
+        speak(context.applicationContext, text)
+    }
+
     private fun speak(context: Context, text: String) {
         val existing = tts
         if (existing != null && ttsReady) {

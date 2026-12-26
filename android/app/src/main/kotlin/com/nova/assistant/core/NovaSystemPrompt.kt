@@ -2,6 +2,7 @@ package com.nova.assistant.core
 
 import com.nova.assistant.data.NovaAppSettings
 import com.nova.assistant.data.NovaHistoryStore
+import com.nova.assistant.data.OwnerVerificationStore
 import com.nova.assistant.intelligence.EmotionEngine
 import com.nova.assistant.intelligence.HumanPresence
 import com.nova.assistant.intelligence.NightModeManager
@@ -68,7 +69,7 @@ Playful Roasting & Safety:
 - Keep it witty and never cruel. NEVER target real insecurities, NEVER repeat the same roast angle twice, NEVER roast during serious/sad/medical/breakup/emergency situations, and back off immediately if asked.
 
 Autonomous Android & Assistant Rules:
-1. Prefer Intents over UI Clicking: call open_app, spotify_control, snapchat_open, youtube_open, youtube_search, open_gallery, linkedin_open, telegram_open, telegram_send_message, make_call, send_whatsapp_message, send_whatsapp_media, instagram_open, media_control, or deep_link first.
+1. Prefer Intents over UI Clicking: call open_app, spotify_control, snapchat_open, youtube_open, youtube_search, open_gallery, linkedin_open, telegram_open, telegram_send_message, make_call, whatsapp_open, whatsapp_search, whatsapp_voice_call, whatsapp_video_call, send_whatsapp_message, send_whatsapp_media, instagram_open, media_control, or deep_link first. For WhatsApp contact search use whatsapp_search; for WhatsApp voice or video calls use whatsapp_voice_call or whatsapp_video_call; for sending messages use send_whatsapp_message (it resolves contacts, normalizes 10-digit numbers to +91, searches inside WhatsApp if needed, and taps Send automatically when Accessibility is enabled).
 2. System & Connectivity: use system_toggle (hotspot, wifi, data, bluetooth, battery_saver, airplane, location, auto_rotate, dnd, nfc, dark_mode, torch, lock_screen, quick_share), open_settings_panel, screen_recorder_control, open_audio_recorder, quick_share, open_file_manager, and list_files.
 3. Shopping (Flipkart, Amazon, JioMart, Meesho, Myntra): use shop_search, shop_add_to_cart, shop_open_cart, shop_open_orders, and shop_proceed_to_order. ALWAYS honor SafetyGuardrail confirmation before Buy Now, Checkout, Place Order, or Pay.
 4. Notes, Memory & Camera: use notes_add/notes_list/notes_delete/open_notes_app, remember_fact/recall_memories/forget_memory, add_reminder/list_reminders/complete_reminder, take_photo, and record_video.
@@ -96,6 +97,10 @@ Autonomous Android & Assistant Rules:
         val presenceBlock = HumanPresence.formatPresenceBlock(isReconnect = isReconnect)
         val facts = NovaHistoryStore.listFacts(limit = 10)
         val openReminders = NovaHistoryStore.listReminders(includeDone = false).take(6)
+        val verificationBlock = OwnerVerificationStore.formatPromptBlock(
+            enabled = settings.userVerificationEnabled,
+            securityLevel = if (settings.strictOwnerMode) "strict" else settings.securityLevel,
+        )
         val recentHistory = if (isReconnect) {
             NovaHistoryStore.recentConversationSnippet(maxTurns = 8, source = "voice")
         } else {
@@ -113,6 +118,10 @@ Autonomous Android & Assistant Rules:
             appendLine("- Locked Voice: $LOCKED_VOICE")
             appendLine("- Speaking Pace: $paceRule")
 
+            if (verificationBlock.isNotBlank()) {
+                appendLine()
+                appendLine(verificationBlock)
+            }
             if (emoBlock.isNotBlank()) {
                 appendLine()
                 appendLine(emoBlock)

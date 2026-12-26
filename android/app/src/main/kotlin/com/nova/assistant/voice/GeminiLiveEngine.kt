@@ -18,11 +18,14 @@ import com.nova.assistant.core.OrbState
 import com.nova.assistant.core.ToolCallLog
 import com.nova.assistant.data.NovaAppSettings
 import com.nova.assistant.data.NovaHistoryStore
+import com.nova.assistant.data.OwnerVerificationStore
 import com.nova.assistant.intelligence.EmotionEngine
 import com.nova.assistant.intelligence.HumanPresence
 import com.nova.assistant.intelligence.NightModeManager
 import com.nova.assistant.intelligence.RoastManager
 import com.nova.assistant.tools.NovaToolExecutor
+import com.nova.assistant.verification.OwnerVoiceDetector
+import com.nova.assistant.verification.SilentCameraVerifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -305,6 +308,15 @@ class GeminiLiveEngine(
             NovaStateHolder.setMicEnabled(true)
             NovaStateHolder.setOrbState(OrbState.LISTENING)
             startMicCapture()
+            val cfg = lastSettings
+            if (
+                cfg != null &&
+                cfg.userVerificationEnabled &&
+                cfg.autoCameraOnStartEnabled &&
+                OwnerVerificationStore.snapshot.value.profiles.any { it.hasFace }
+            ) {
+                triggerAutoCameraFaceCheck(cfg.livenessCheckEnabled, "auto_camera_start")
+            }
             return
         }
 
@@ -609,6 +621,7 @@ class GeminiLiveEngine(
 
         thread(name = "nova-gemini-mic", isDaemon = true) {
             val buf = ByteArray(3200) // 100ms chunks
+            val voiceBuffer = OwnerVoiceDetector.StreamBuffer()
             var bargeFrames = 0
             while (running && setupComplete) {
                 val read = rec.read(buf, 0, buf.size)
@@ -642,6 +655,29 @@ class GeminiLiveEngine(
                             userSpokeSinceLastTurn = true
                             consecutiveAutoTurns = 0
                         }
+                        // Fast non-blocking speaker detection on active user speech only.
+                        val cfg = lastSettings
+                        if (
+                            cfg != null &&
+                            cfg.userVerificationEnabled &&
+                            cfg.autoVoiceDetectEnabled &&
+                            rms >= 0.032f &&
+                            OwnerVerificationStore.snapshot.value.profiles.any { it.hasVoice }
+                        ) {
+                            voiceBuffer.pushSpeechChunk(chunk)?.let { vp ->
+                                scope.launch {
+                                    val st = OwnerVerificationStore.verifyVoice(vp)
+                                    // If a non-owner/unknown voice speaks, automatically verify face via front camera.
+                                    if (
+                                        !st.isOwnerVerified &&
+                                        cfg.autoCameraVerifyEnabled &&
+                                        OwnerVerificationStore.snapshot.value.profiles.any { it.hasFace }
+                                    ) {
+                                        triggerAutoCameraFaceCheck(cfg.livenessCheckEnabled, "auto_camera")
+                                    }
+                                }
+                            }
+                        }
                         NovaStateHolder.setAudioLevel(rms * 4.2f)
                     }
 
@@ -656,6 +692,16 @@ class GeminiLiveEngine(
                     )
                     webSocket?.send(payload.toString())
                 }
+            }
+        }
+    }
+
+    private fun triggerAutoCameraFaceCheck(checkLiveness: Boolean, method: String) {
+        if (!SilentCameraVerifier.canRunAutoCheck(appContext)) return
+        scope.launch {
+            SilentCameraVerifier.captureFrontFrame(appContext).onSuccess { bmp ->
+                OwnerVerificationStore.verifyFace(bmp, method = method, checkLiveness = checkLiveness)
+                bmp.recycle()
             }
         }
     }
@@ -776,7 +822,17 @@ class GeminiLiveEngine(
         put(decl("open_app", "Open an installed Android app (supports fuzzy aliases like insta, gpay, wa).", obj("name" to str("App name")), listOf("name")))
         put(decl("deep_link", "Open a URL, tel:, mailto:, or app deep link.", obj("uri" to str("URI to open")), listOf("uri")))
         put(decl("make_call", "Call a contact by name or phone number.", obj("target" to str("Contact name or number"), "direct" to boolParam("true to dial directly if permitted")), listOf("target")))
-        put(decl("send_whatsapp_message", "Send a WhatsApp message to a contact name or phone number.", obj("target" to str("Contact name or phone number"), "message" to str("Message text")), listOf("message")))
+        put(decl("get_call_status", "Check who is currently calling or the last missed caller."))
+        put(decl("answer_call", "Pick up / answer the currently ringing incoming call."))
+        put(decl("reject_call", "Reject the ringing call, optionally sending a quick SMS/message reply.", obj("reply_message" to str("Optional message to send after rejecting"))))
+        put(decl("call_action", "Control an active phone call: speaker on/off/toggle, mute/unmute, record, open dialpad, press DTMF digit, or end call.", obj("action" to str("speaker_on, speaker_off, speaker_toggle, mute, unmute, mute_toggle, record, dialpad, press_digit, end_call"), "digit" to str("Optional digit 0-9, *, # for press_digit")), listOf("action")))
+        put(decl("reply_call_with_message", "Send an SMS or inline reply message to the incoming or last missed caller.", obj("message" to str("Message text to send")), listOf("message")))
+        put(decl("explain_nova_feature", "Explain how any of Nova's own features work, step-by-step process, permissions, and examples.", obj("feature" to str("Feature name or question, e.g. 'Hey Nova', 'missed call', 'Help Nova', 'floating orb', or empty for overview"))))
+        put(decl("whatsapp_open", "Open WhatsApp home or search & open a contact chat.", obj("target" to str("Optional contact name"))))
+        put(decl("whatsapp_search", "Search contacts or chats inside WhatsApp using Accessibility.", obj("query" to str("Contact name or keyword"), "open_chat" to boolParam("true to open the first matching chat")), listOf("query")))
+        put(decl("whatsapp_voice_call", "Place a WhatsApp voice (audio) call to a contact name or phone number.", obj("target" to str("Contact name or phone number")), listOf("target")))
+        put(decl("whatsapp_video_call", "Place a WhatsApp video call to a contact name or phone number.", obj("target" to str("Contact name or phone number")), listOf("target")))
+        put(decl("send_whatsapp_message", "Search contact or normalize number, fill message, and automatically send on WhatsApp.", obj("target" to str("Contact name or phone number"), "message" to str("Message text"), "auto_send" to boolParam("true to tap Send automatically")), listOf("message")))
         put(decl("send_whatsapp_media", "Attach the latest photo or video and open WhatsApp to send.", obj("kind" to str("image or video"), "caption" to str("Optional caption"))))
         put(decl("youtube_search", "Search and open videos or songs on YouTube.", obj("query" to str("Video or song query")), listOf("query")))
         put(decl("instagram_open", "Open Instagram home, reels, dm, explore, or a username profile.", obj("target" to str("home, reels, dm, explore, or username"))))
@@ -853,6 +909,7 @@ class GeminiLiveEngine(
         put(decl("global_action", "Run BACK, HOME, RECENTS, NOTIFICATIONS, LOCK_SCREEN, or SCREENSHOT.", obj("action" to str("Action name")), listOf("action")))
         put(decl("confirm_action", "Confirm a pending SafetyGuardrail action after explicit user approval."))
         put(decl("deny_action", "Deny a pending SafetyGuardrail action."))
+        put(decl("check_speaker_status", "Check whether the current speaker is verified as the owner, a known user/guest, or unknown."))
     }
 
     private fun decl(

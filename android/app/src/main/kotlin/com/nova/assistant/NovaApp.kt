@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.nova.assistant.data.NovaHistoryStore
+import com.nova.assistant.data.OwnerVerificationStore
 
 class NovaApp : Application() {
     companion object {
@@ -13,6 +14,7 @@ class NovaApp : Application() {
     override fun onCreate() {
         super.onCreate()
         NovaHistoryStore.init(this)
+        OwnerVerificationStore.init(this)
         val channel = NotificationChannel(
             FOREGROUND_CHANNEL_ID,
             "Nova Voice Assistant",

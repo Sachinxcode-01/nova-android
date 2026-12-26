@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.nova.assistant.calls.NovaCallTracker
 import com.nova.assistant.notifications.NovaSmartReader
 import java.util.Collections
 
@@ -73,7 +74,36 @@ class NovaNotificationService : NotificationListenerService() {
                 buffer.removeAt(buffer.lastIndex)
             }
         }
-        NovaSmartReader.onNotificationPosted(applicationContext, item)
+        val notification = sbn.notification
+        val category = notification?.category
+        val callTypeExtra = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            notification?.extras?.getInt(Notification.EXTRA_CALL_TYPE, 0)?.takeIf { it != 0 }
+        } else {
+            null
+        }
+        val actionLabels = notification?.actions?.mapNotNull { it.title?.toString() }.orEmpty()
+        val callKind = NovaCallTracker.classifyCallNotification(
+            category = category,
+            title = item.title,
+            text = item.text,
+            callTypeExtra = callTypeExtra,
+            actionLabels = actionLabels,
+        )
+        if (callKind != com.nova.assistant.calls.CallNotificationKind.IGNORE) {
+            NovaCallTracker.onCallNotification(
+                context = applicationContext,
+                packageName = item.packageName,
+                category = category,
+                title = item.title,
+                text = item.text,
+                notificationKey = item.key,
+                canReply = item.canReply,
+                callTypeExtra = callTypeExtra,
+                actionLabels = actionLabels,
+            )
+        } else {
+            NovaSmartReader.onNotificationPosted(applicationContext, item)
+        }
     }
 
     private fun toItem(sbn: StatusBarNotification): NovaNotificationItem? {

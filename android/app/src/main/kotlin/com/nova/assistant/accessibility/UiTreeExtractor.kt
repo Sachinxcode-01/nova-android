@@ -45,11 +45,12 @@ class UiTreeExtractor(
 
                 val text = node.text?.toString()?.trim().orEmpty()
                 val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val viewId = node.viewIdResourceName.orEmpty()
                 val clickable = node.isClickable
                 val scrollable = node.isScrollable
                 val editable = node.isEditable
 
-                val keep = text.isNotEmpty() || desc.isNotEmpty() || clickable || scrollable || editable
+                val keep = text.isNotEmpty() || desc.isNotEmpty() || viewId.isNotEmpty() || clickable || scrollable || editable
                 if (keep) {
                     node.getBoundsInScreen(bounds)
                     val validBounds = bounds.width() > 0 && bounds.height() > 0
@@ -65,6 +66,7 @@ class UiTreeExtractor(
                             .put("id", id)
                             .put("text", text)
                             .put("desc", desc)
+                            .put("viewId", viewId)
                             .put("type", shortClassName(node.className?.toString()))
                             .put(
                                 "bounds",

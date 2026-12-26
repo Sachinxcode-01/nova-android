@@ -1,5 +1,10 @@
 package com.nova.assistant.ui.main
 
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -45,10 +50,12 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Stop
@@ -98,12 +105,18 @@ import com.nova.assistant.livekit.NovaLiveKitManager
 import com.nova.assistant.offline.OfflineCommandExecutor
 import com.nova.assistant.permissions.PermissionChecker
 import com.nova.assistant.service.NovaForegroundService
+import com.nova.assistant.ui.components.MarkdownMessageView
 import com.nova.assistant.ui.components.NovaOrb
+import com.nova.assistant.ui.guide.FeatureGuideScreen
 import com.nova.assistant.ui.history.HistoryScreen
 import com.nova.assistant.ui.legal.InfoDocumentScreen
 import com.nova.assistant.ui.legal.InfoPageType
 import com.nova.assistant.ui.openui.OpenUiCardView
 import com.nova.assistant.ui.openui.OpenUiParser
+import com.nova.assistant.ui.profile.HelpMaxCard
+import com.nova.assistant.ui.profile.SpeakerVerificationPill
+import com.nova.assistant.ui.profile.UserVerificationCard
+import com.nova.assistant.ui.routines.RoutinesScreen
 import com.nova.assistant.ui.shadcn.ShadcnBadge
 import com.nova.assistant.ui.shadcn.ShadcnButton
 import com.nova.assistant.ui.shadcn.ShadcnButtonVariant
@@ -115,8 +128,13 @@ import com.nova.assistant.ui.shadcn.ShadcnStatTile
 import com.nova.assistant.ui.shadcn.ShadcnToggleRow
 import com.nova.assistant.ui.theme.ShadcnTokens
 import com.nova.assistant.voice.GeminiLiveEngine
+import com.nova.assistant.voice.NovaVoiceRuntime
+import com.nova.assistant.voice.OfflineModelState
+import com.nova.assistant.voice.OfflineWakeModelManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class ChatEntry(
     val id: String,
@@ -142,6 +160,8 @@ fun MainScreen(
     geminiLiveEngine: GeminiLiveEngine,
     liveKitManager: NovaLiveKitManager,
     aiClient: NovaAiClient,
+    openRoutinesOnStart: Boolean = false,
+    onRoutinesRequestConsumed: () -> Unit = {},
     onOpenPermissions: () -> Unit,
 ) {
     val settings by configStore.settings.collectAsState()
@@ -149,9 +169,18 @@ fun MainScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var activeInfoPage by remember { mutableStateOf<InfoPageType?>(null) }
     var showHistory by remember { mutableStateOf(false) }
+    var showRoutines by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
     val chatEntries = remember { mutableStateListOf<ChatEntry>() }
     var activeChatThreadId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(openRoutinesOnStart) {
+        if (openRoutinesOnStart) {
+            showRoutines = true
+            onRoutinesRequestConsumed()
+        }
+    }
 
     LaunchedEffect(toastMessage) {
         if (toastMessage != null) {
@@ -164,6 +193,28 @@ fun MainScreen(
         InfoDocumentScreen(
             page = activeInfoPage!!,
             onBack = { activeInfoPage = null },
+        )
+        return
+    }
+
+    if (showGuide) {
+        FeatureGuideScreen(
+            onBack = { showGuide = false },
+            onOpenPermissions = {
+                showGuide = false
+                onOpenPermissions()
+            },
+            onShowToast = { msg -> toastMessage = msg },
+        )
+        return
+    }
+
+    if (showRoutines) {
+        RoutinesScreen(
+            settings = settings,
+            aiClient = aiClient,
+            onBack = { showRoutines = false },
+            onShowToast = { msg -> toastMessage = msg },
         )
         return
     }
@@ -220,6 +271,8 @@ fun MainScreen(
                         onOpenSettings = { selectedTab = 2 },
                         onOpenPermissions = onOpenPermissions,
                         onOpenHistory = { showHistory = true },
+                        onOpenRoutines = { showRoutines = true },
+                        onOpenGuide = { showGuide = true },
                     )
                     1 -> NovaAiChatTab(
                         settings = settings,
@@ -235,8 +288,12 @@ fun MainScreen(
                         settings = settings,
                         accent = accent,
                         liveKitManager = liveKitManager,
+                        aiClient = aiClient,
+                        isVoiceRunning = geminiLiveEngine.isRunning(),
                         onOpenPermissions = onOpenPermissions,
                         onOpenHistory = { showHistory = true },
+                        onOpenRoutines = { showRoutines = true },
+                        onOpenGuide = { showGuide = true },
                         onOpenInfoPage = { activeInfoPage = it },
                         onShowToast = { msg -> toastMessage = msg },
                     )
@@ -337,6 +394,8 @@ private fun CleanVoiceHomeTab(
     onOpenSettings: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenRoutines: () -> Unit,
+    onOpenGuide: () -> Unit,
 ) {
     val context = LocalContext.current
     val ui by NovaStateHolder.state.collectAsState()
@@ -390,7 +449,14 @@ private fun CleanVoiceHomeTab(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    SpeakerVerificationPill(settings = settings, onClick = onOpenSettings)
+                    IconButton(onClick = onOpenRoutines) {
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = "Routines", tint = ShadcnTokens.MutedForeground)
+                    }
+                    IconButton(onClick = onOpenGuide) {
+                        Icon(Icons.Outlined.HelpOutline, contentDescription = "How Nova Works", tint = ShadcnTokens.MutedForeground)
+                    }
                     IconButton(onClick = onOpenHistory) {
                         Icon(Icons.Outlined.History, contentDescription = "History", tint = ShadcnTokens.MutedForeground)
                     }
@@ -511,6 +577,21 @@ private fun NovaAiChatTab(
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
+    val dictationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotEmpty()) {
+                input = if (input.isBlank()) spoken else "$input $spoken"
+            }
+        }
+    }
+
     fun submit(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty() || busy) return
@@ -536,23 +617,39 @@ private fun NovaAiChatTab(
                     return@launch
                 }
             }
-            aiClient.send(clean, settings, history = history).fold(
+            val assistantId = "a_${System.currentTimeMillis()}"
+            var assistantIndex = -1
+            val acc = StringBuilder()
+            aiClient.stream(
+                prompt = clean,
+                settings = settings,
+                history = history,
+                onDelta = { chunk ->
+                    acc.append(chunk)
+                    val snapshot = acc.toString()
+                    withContext(Dispatchers.Main) {
+                        if (assistantIndex < 0) {
+                            entries.add(ChatEntry(assistantId, false, snapshot, "Streaming..."))
+                            assistantIndex = entries.lastIndex
+                        } else if (assistantIndex < entries.size && entries[assistantIndex].id == assistantId) {
+                            entries[assistantIndex] = entries[assistantIndex].copy(rawText = snapshot)
+                        }
+                    }
+                },
+            ).fold(
                 onSuccess = { reply ->
                     val meta = "${reply.providerUsed} • ${reply.latencyMs}ms"
-                    entries.add(
-                        ChatEntry(
-                            id = "a_${System.currentTimeMillis()}",
-                            isUser = false,
-                            rawText = reply.text,
-                            meta = meta,
-                        ),
-                    )
+                    if (assistantIndex in entries.indices && entries[assistantIndex].id == assistantId) {
+                        entries[assistantIndex] = ChatEntry(assistantId, false, reply.text, meta)
+                    } else {
+                        entries.add(ChatEntry(assistantId, false, reply.text, meta))
+                    }
                     NovaHistoryStore.appendMessage(tid, "assistant", reply.text, meta = meta, sourceFallback = "chat")
                 },
                 onFailure = { err ->
                     val localFallback = OfflineCommandExecutor.tryExecute(context, clean)
                     if (localFallback != null) {
-                        entries.add(ChatEntry("a_${System.currentTimeMillis()}", false, localFallback, "offline fallback"))
+                        entries.add(ChatEntry(assistantId, false, localFallback, "offline fallback"))
                         NovaHistoryStore.appendMessage(tid, "assistant", localFallback, meta = "offline fallback", sourceFallback = "chat")
                     } else {
                         entries.add(
@@ -680,10 +777,7 @@ private fun NovaAiChatTab(
                             .animateContentSize(),
                     ) {
                         if (parsed.prose.isNotBlank()) {
-                            Text(
-                                text = parsed.prose,
-                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                            )
+                            MarkdownMessageView(text = parsed.prose)
                         }
                         if (parsed.card != null) {
                             Spacer(modifier = Modifier.height(10.dp))
@@ -737,6 +831,32 @@ private fun NovaAiChatTab(
             )
             Surface(
                 onClick = {
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message to Nova")
+                    }
+                    try {
+                        dictationLauncher.launch(intent)
+                    } catch (_: Exception) {
+                    }
+                },
+                shape = CircleShape,
+                color = ShadcnTokens.Muted,
+                border = BorderStroke(1.dp, ShadcnTokens.Border),
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.Mic,
+                        contentDescription = "Dictate message",
+                        tint = ShadcnTokens.Foreground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Surface(
+                onClick = {
                     val t = input
                     input = ""
                     submit(t)
@@ -764,8 +884,12 @@ private fun SettingsTab(
     settings: NovaAppSettings,
     accent: Color,
     liveKitManager: NovaLiveKitManager,
+    aiClient: NovaAiClient,
+    isVoiceRunning: Boolean,
     onOpenPermissions: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenRoutines: () -> Unit,
+    onOpenGuide: () -> Unit,
     onOpenInfoPage: (InfoPageType) -> Unit,
     onShowToast: (String) -> Unit,
 ) {
@@ -804,6 +928,13 @@ private fun SettingsTab(
 
         when (section) {
             0 -> {
+                UserVerificationCard(
+                    configStore = configStore,
+                    settings = settings,
+                    aiClient = aiClient,
+                    isVoiceRunning = isVoiceRunning,
+                    onShowToast = onShowToast,
+                )
                 ShadcnCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         ShadcnSectionHeader(title = "Profile", description = "Personalize how Nova greets and addresses you.", showDivider = true)
@@ -838,10 +969,72 @@ private fun SettingsTab(
                         }
                         ShadcnToggleRow(
                             title = "\"Hey Nova\" Wake Word",
-                            description = "Optional foreground wake listener (may chime on HyperOS/MIUI).",
+                            description = "Works in foreground and with the floating orb over other apps.",
                             checked = settings.wakeWordEnabled,
                             onCheckedChange = { v -> configStore.update { it.copy(wakeWordEnabled = v) } },
                         )
+                        val modelState by OfflineWakeModelManager.state.collectAsState()
+                        LaunchedEffect(Unit) { OfflineWakeModelManager.refreshState(context) }
+                        Surface(
+                            color = ShadcnTokens.Muted,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, ShadcnTokens.Border),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text("Offline Wake Model (Vosk)", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = ShadcnTokens.Foreground)
+                                        val desc = when (val ms = modelState) {
+                                            OfflineModelState.NotInstalled -> "Optional ~36 MB download for 100% offline wake word."
+                                            is OfflineModelState.Downloading -> ms.status
+                                            is OfflineModelState.Ready -> "Installed • 100% offline, zero API quota."
+                                            is OfflineModelState.Error -> ms.message
+                                        }
+                                        Text(desc, fontSize = 11.sp, color = if (modelState is OfflineModelState.Ready) ShadcnTokens.Success else ShadcnTokens.MutedForeground)
+                                    }
+                                    when (modelState) {
+                                        is OfflineModelState.Ready -> ShadcnButton(
+                                            text = "Delete",
+                                            variant = ShadcnButtonVariant.Outline,
+                                            heightDp = 32,
+                                            onClick = {
+                                                OfflineWakeModelManager.deleteModel(context)
+                                                NovaVoiceRuntime.restartWakeWordIfActive()
+                                                onShowToast("Offline model removed")
+                                            },
+                                        )
+                                        is OfflineModelState.Downloading -> Unit
+                                        else -> ShadcnButton(
+                                            text = "Download",
+                                            heightDp = 32,
+                                            onClick = {
+                                                scope.launch {
+                                                    OfflineWakeModelManager.downloadModel(context).fold(
+                                                        onSuccess = {
+                                                            NovaVoiceRuntime.restartWakeWordIfActive()
+                                                            onShowToast("Offline wake word ready")
+                                                        },
+                                                        onFailure = { onShowToast("Download failed") },
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                                if (modelState is OfflineModelState.Downloading) {
+                                    LinearProgressIndicator(
+                                        progress = { (modelState as OfflineModelState.Downloading).progress },
+                                        color = ShadcnTokens.Foreground,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
                         ShadcnToggleRow(
                             title = "Smart Message Reader",
                             description = "Read incoming WhatsApp, Telegram & SMS alerts aloud.",
@@ -993,6 +1186,20 @@ private fun SettingsTab(
                     ShadcnStatTile("Memory", "${storeSnap.facts.size}", "${storeSnap.reminders.count { !it.done }} Reminders", modifier = Modifier.weight(1f))
                 }
                 ShadcnButton(
+                    text = "How Nova Works (Feature Guide)",
+                    icon = Icons.Outlined.HelpOutline,
+                    variant = ShadcnButtonVariant.Primary,
+                    onClick = onOpenGuide,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                ShadcnButton(
+                    text = "Routines Hub (One-Tap & Custom)",
+                    icon = Icons.Outlined.PlayArrow,
+                    variant = ShadcnButtonVariant.Secondary,
+                    onClick = onOpenRoutines,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                ShadcnButton(
                     text = "History, Notes & Reminders",
                     icon = Icons.Outlined.History,
                     variant = ShadcnButtonVariant.Outline,
@@ -1065,6 +1272,11 @@ private fun SettingsTab(
                         )
                     }
                 }
+                HelpMaxCard(
+                    configStore = configStore,
+                    settings = settings,
+                    onShowToast = onShowToast,
+                )
                 ShadcnCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ShadcnSectionHeader(

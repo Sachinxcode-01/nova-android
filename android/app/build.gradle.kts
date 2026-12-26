@@ -145,5 +145,12 @@ dependencies {
     // LiveKit Android SDK (bidirectional audio + JSON tool Data Channels)
     implementation("io.livekit:livekit-android:2.32.0")
 
+    // Offline on-device "Hey Nova" wake-word recognition (Vosk + JNA)
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
