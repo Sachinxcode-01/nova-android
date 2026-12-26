@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nova.assistant.BuildConfig
 import com.nova.assistant.ai.NovaAiClient
+import com.nova.assistant.auth.GoogleAuthManager
 import com.nova.assistant.core.NovaStateHolder
 import com.nova.assistant.core.NovaSystemPrompt
 import com.nova.assistant.data.NovaAppSettings
@@ -106,6 +107,7 @@ import com.nova.assistant.livekit.NovaLiveKitManager
 import com.nova.assistant.offline.OfflineCommandExecutor
 import com.nova.assistant.permissions.PermissionChecker
 import com.nova.assistant.service.NovaForegroundService
+import com.nova.assistant.ui.auth.GoogleAccountCard
 import com.nova.assistant.ui.components.MarkdownMessageView
 import com.nova.assistant.ui.components.NovaOrb
 import com.nova.assistant.ui.cricket.CricketHubScreen
@@ -116,8 +118,10 @@ import com.nova.assistant.ui.legal.InfoPageType
 import com.nova.assistant.ui.openui.OpenUiCardView
 import com.nova.assistant.ui.openui.OpenUiParser
 import com.nova.assistant.ui.profile.HelpMaxCard
+import com.nova.assistant.ui.profile.RealtimeFaceAuthDialog
 import com.nova.assistant.ui.profile.SpeakerVerificationPill
 import com.nova.assistant.ui.profile.UserVerificationCard
+import com.nova.assistant.ui.profile.VerifiedPresenceBanner
 import com.nova.assistant.ui.routines.RoutinesScreen
 import com.nova.assistant.ui.shadcn.ShadcnBadge
 import com.nova.assistant.ui.shadcn.ShadcnButton
@@ -421,6 +425,7 @@ private fun CleanVoiceHomeTab(
     val context = LocalContext.current
     val ui by NovaStateHolder.state.collectAsState()
     val hasKey = settings.googleApiKey.isNotBlank()
+    var showFaceAuth by remember { mutableStateOf(false) }
 
     fun toggleVoice() {
         if (geminiLiveEngine.isRunning()) {
@@ -486,6 +491,13 @@ private fun CleanVoiceHomeTab(
                     }
                 }
             }
+
+            // Live Verified Session Presence Strip (countdown + Lock / 1-tap Face ID)
+            VerifiedPresenceBanner(
+                settings = settings,
+                onOpenFaceAuth = { showFaceAuth = true },
+                modifier = Modifier.padding(top = 8.dp),
+            )
 
             // Centerpiece live audio-reactive orb
             Box(
@@ -620,6 +632,18 @@ private fun CleanVoiceHomeTab(
                 )
             }
         }
+    }
+
+    if (showFaceAuth) {
+        RealtimeFaceAuthDialog(
+            settings = settings,
+            onDismiss = { showFaceAuth = false },
+            onStartVoiceAfterVerify = {
+                if (!geminiLiveEngine.isRunning() && hasKey) {
+                    geminiLiveEngine.start(settings = settings, liveModel = settings.liveModel)
+                }
+            },
+        )
     }
 }
 
@@ -993,6 +1017,11 @@ private fun SettingsTab(
 
         when (section) {
             0 -> {
+                GoogleAccountCard(
+                    configStore = configStore,
+                    settings = settings,
+                    onShowToast = onShowToast,
+                )
                 UserVerificationCard(
                     configStore = configStore,
                     settings = settings,
@@ -1279,7 +1308,8 @@ private fun SettingsTab(
                 }
             }
             else -> {
-                val ok = LiveKitTokenGenerator.hasBuiltInCredentials()
+                val ok = (settings.backendUrl.isNotBlank() && settings.isGoogleSignedIn) ||
+                    LiveKitTokenGenerator.hasBuiltInCredentials()
                 val storeSnap by NovaHistoryStore.snapshot.collectAsState()
                 var backendUrl by remember(settings.backendUrl) { mutableStateOf(settings.backendUrl) }
                 var backendPin by remember(settings.backendPin) { mutableStateOf(settings.backendPin) }
@@ -1354,11 +1384,27 @@ private fun SettingsTab(
                                 scope.launch {
                                     if (ui.isConnected) liveKitManager.disconnect()
                                     else {
-                                        val token = LiveKitTokenGenerator.generateAccessToken(
-                                            roomName = roomName,
-                                            identity = "nova-${ownerName.lowercase().replace(" ", "-")}",
-                                        )
-                                        liveKitManager.connect(BuildConfig.LIVEKIT_URL, token, enableMic = true)
+                                        val identity = "nova-${ownerName.lowercase().replace(" ", "-")}"
+                                        if (settings.backendUrl.isNotBlank()) {
+                                            val res = GoogleAuthManager.fetchLiveKitToken(
+                                                backendUrl = settings.backendUrl,
+                                                sessionToken = settings.backendSessionToken,
+                                                room = roomName,
+                                                identity = identity,
+                                                name = ownerName,
+                                            )
+                                            res.onSuccess { lk ->
+                                                liveKitManager.connect(lk.url, lk.token, enableMic = true)
+                                            }.onFailure { err ->
+                                                onShowToast(err.message ?: "Could not get LiveKit token")
+                                            }
+                                        } else {
+                                            val token = LiveKitTokenGenerator.generateAccessToken(
+                                                roomName = roomName,
+                                                identity = identity,
+                                            )
+                                            liveKitManager.connect(BuildConfig.LIVEKIT_URL, token, enableMic = true)
+                                        }
                                     }
                                 }
                             },

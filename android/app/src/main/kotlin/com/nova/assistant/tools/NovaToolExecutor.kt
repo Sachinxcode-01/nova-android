@@ -592,6 +592,7 @@ class NovaToolExecutor(private val context: Context) {
     private fun ownerGateReason(requireStrict: Boolean = true): String? {
         val cfg = configStore.settings.value
         if (!cfg.userVerificationEnabled) return null
+        OwnerVerificationStore.refreshIfExpired()
         val snap = OwnerVerificationStore.snapshot.value
         if (snap.isLockedOut) {
             return "Security lockout active (${snap.lockoutRemainingSec}s left). Verify as Owner with face or PIN."

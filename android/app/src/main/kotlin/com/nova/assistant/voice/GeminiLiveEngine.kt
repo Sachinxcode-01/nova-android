@@ -831,13 +831,20 @@ class GeminiLiveEngine(
                             turnRmsCount++
                         }
                         // Fast non-blocking speaker detection on active user speech only.
+                        // In One-Time Verify mode, skip repeated re-verification once the owner is already verified.
                         val cfg = lastSettings
+                        val curSnap = OwnerVerificationStore.snapshot.value
+                        val skipBecauseOneTimeDone = cfg != null &&
+                            cfg.oneTimeVerifyMode &&
+                            curSnap.oneTimeOwnerVerified &&
+                            curSnap.state.isOwnerVerified
                         if (
                             cfg != null &&
                             cfg.userVerificationEnabled &&
                             cfg.autoVoiceDetectEnabled &&
+                            !skipBecauseOneTimeDone &&
                             rms >= 0.032f &&
-                            OwnerVerificationStore.snapshot.value.profiles.any { it.hasVoice }
+                            curSnap.profiles.any { it.hasVoice }
                         ) {
                             voiceBuffer.pushSpeechChunk(chunk)?.let { vp ->
                                 scope.launch {

@@ -29,6 +29,7 @@ import com.nova.assistant.data.kNovaThemes
 import com.nova.assistant.livekit.NovaLiveKitManager
 import com.nova.assistant.notifications.NovaSmartReader
 import com.nova.assistant.permissions.PermissionChecker
+import com.nova.assistant.ui.auth.LoginGateScreen
 import com.nova.assistant.ui.main.MainScreen
 import com.nova.assistant.ui.onboarding.OnboardingScreen
 import com.nova.assistant.ui.splash.SplashScreen
@@ -39,7 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-private enum class AppRoute { SPLASH, ONBOARDING, MAIN }
+private enum class AppRoute { SPLASH, LOGIN, ONBOARDING, MAIN }
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -88,6 +89,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Google sign-in is mandatory: if the session ends or is cleared, return to the login gate.
+                LaunchedEffect(settings.isGoogleSignedIn, route) {
+                    if (!settings.isGoogleSignedIn && (route == AppRoute.MAIN || route == AppRoute.ONBOARDING)) {
+                        route = AppRoute.LOGIN
+                    }
+                }
+
                 // Keep shared wake-word listener synced with route, Settings toggle & permission state.
                 LaunchedEffect(route, settings.wakeWordEnabled, permissions.microphone, settings.googleApiKey) {
                     NovaVoiceRuntime.setMainState(
@@ -130,6 +138,19 @@ class MainActivity : ComponentActivity() {
                                 edition = settings.orbEdition,
                                 onFinished = {
                                     permissions = PermissionChecker.snapshot(this@MainActivity)
+                                    route = when {
+                                        !settings.isGoogleSignedIn -> AppRoute.LOGIN
+                                        permissions.allCoreGranted -> AppRoute.MAIN
+                                        else -> AppRoute.ONBOARDING
+                                    }
+                                },
+                            )
+                            AppRoute.LOGIN -> LoginGateScreen(
+                                configStore = configStore,
+                                settings = settings,
+                                accent = accent,
+                                onSignedIn = {
+                                    permissions = PermissionChecker.snapshot(this@MainActivity)
                                     route = if (permissions.allCoreGranted) AppRoute.MAIN else AppRoute.ONBOARDING
                                 },
                             )
@@ -141,7 +162,9 @@ class MainActivity : ComponentActivity() {
                                 onRefreshPermissions = {
                                     permissions = PermissionChecker.snapshot(this@MainActivity)
                                 },
-                                onContinue = { route = AppRoute.MAIN },
+                                onContinue = {
+                                    route = if (settings.isGoogleSignedIn) AppRoute.MAIN else AppRoute.LOGIN
+                                },
                             )
                             AppRoute.MAIN -> MainScreen(
                                 configStore = configStore,
