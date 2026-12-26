@@ -52,6 +52,7 @@ data class NovaAppSettings(
     val ownerName: String = "Sachin K",
     val homeCity: String = BuildConfig.DEFAULT_HOME_CITY,
     val language: String = "hinglish",
+    val kannadaStyle: String = "auto", // auto | bengaluru | mysuru | uttara | coastal | kundapura | kanglish | formal | janapada
     val orbEdition: OrbEdition = OrbEdition.NEURAL,
     val themeId: String = "arc",
     val preferredProvider: String = "gemini", // gemini | openrouter | groq
@@ -142,6 +143,7 @@ class NovaConfigStore(context: Context) {
         homeCity = prefs.getString("homeCity", BuildConfig.DEFAULT_HOME_CITY)
             ?: BuildConfig.DEFAULT_HOME_CITY,
         language = prefs.getString("language", "hinglish") ?: "hinglish",
+        kannadaStyle = prefs.getString("kannadaStyle", "auto") ?: "auto",
         orbEdition = OrbEdition.fromId(prefs.getString("orbEdition", OrbEdition.NEURAL.id)),
         themeId = prefs.getString("themeId", "arc") ?: "arc",
         preferredProvider = prefs.getString("preferredProvider", "gemini") ?: "gemini",
@@ -198,6 +200,7 @@ class NovaConfigStore(context: Context) {
             .putString("ownerName", s.ownerName.trim().ifEmpty { "Boss" })
             .putString("homeCity", s.homeCity.trim().ifEmpty { "Pune" })
             .putString("language", s.language)
+            .putString("kannadaStyle", s.kannadaStyle)
             .putString("orbEdition", s.orbEdition.id)
             .putString("themeId", s.themeId)
             .putString("preferredProvider", s.preferredProvider)

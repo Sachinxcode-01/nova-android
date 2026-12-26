@@ -45,20 +45,24 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_AUTO_START_VOICE = "com.nova.assistant.AUTO_START_VOICE"
         const val EXTRA_OPEN_ROUTINES = "com.nova.assistant.OPEN_ROUTINES"
+        const val EXTRA_OPEN_CRICKET = "com.nova.assistant.OPEN_CRICKET"
     }
 
     private lateinit var liveKitManager: NovaLiveKitManager
     private var pendingAutoStartVoice by mutableStateOf(false)
     private var pendingOpenRoutines by mutableStateOf(false)
+    private var pendingOpenCricket by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         pendingAutoStartVoice = intent?.getBooleanExtra(EXTRA_AUTO_START_VOICE, false) == true
         pendingOpenRoutines = intent?.getBooleanExtra(EXTRA_OPEN_ROUTINES, false) == true
+        pendingOpenCricket = intent?.getBooleanExtra(EXTRA_OPEN_CRICKET, false) == true
         // Consume one-shot launch extras so Activity recreation never directly restarts voice.
         intent?.removeExtra(EXTRA_AUTO_START_VOICE)
         intent?.removeExtra(EXTRA_OPEN_ROUTINES)
+        intent?.removeExtra(EXTRA_OPEN_CRICKET)
 
         NovaVoiceRuntime.ensureInit(applicationContext)
         liveKitManager = NovaLiveKitManager(applicationContext)
@@ -146,6 +150,8 @@ class MainActivity : ComponentActivity() {
                                 aiClient = aiClient,
                                 openRoutinesOnStart = pendingOpenRoutines,
                                 onRoutinesRequestConsumed = { pendingOpenRoutines = false },
+                                openCricketOnStart = pendingOpenCricket,
+                                onCricketRequestConsumed = { pendingOpenCricket = false },
                                 onOpenPermissions = { route = AppRoute.ONBOARDING },
                             )
                         }
@@ -165,6 +171,10 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_OPEN_ROUTINES, false)) {
             pendingOpenRoutines = true
             intent.removeExtra(EXTRA_OPEN_ROUTINES)
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_CRICKET, false)) {
+            pendingOpenCricket = true
+            intent.removeExtra(EXTRA_OPEN_CRICKET)
         }
     }
 
